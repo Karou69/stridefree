@@ -203,6 +203,9 @@ const Map<String, String> _dynamicTokens = {
   '-day streak': ' dni serii',
   ' days': ' dni',
   ' workouts': ' treningów',
+  "Calories are based on your weight (ACSM formula), heart-rate zones on your age (": "Kalorie są obliczane na podstawie wagi (wzór ACSM), a strefy tętna na podstawie wieku (",
+"). If the treadmill doesn't count steps, they're estimated from your height and speed (≈).": "). Jeśli bieżnia nie liczy kroków, są one szacowane na podstawie wzrostu i prędkości (≈).",
+  
 };
 
 final RegExp _dynamicRegex = RegExp(
