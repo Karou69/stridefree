@@ -167,6 +167,8 @@ class FtmsTreadmill extends Treadmill {
   final List<StreamSubscription> _subs = [];
   TreadmillData _merged = const TreadmillData();
   Future<void> _writeLock = Future.value();
+  List<int>? _lastCommand;
+  bool _retryingControl = false;
   bool _disposed = false;
 
   FtmsTreadmill._(this.device);
@@ -240,6 +242,7 @@ class FtmsTreadmill extends Treadmill {
 
     _cp = find(controlPointChar);
     if (_cp != null) {
+      _subs.add(_cp!.onValueReceived.listen(_onControlResponse));
       try {
         await _cp!.setNotifyValue(true);
       } catch (_) {}
@@ -247,9 +250,36 @@ class FtmsTreadmill extends Treadmill {
     }
   }
 
+  void _onControlResponse(List<int> v) {
+    if (_disposed || v.length < 3 || v[0] != 0x80) return;
+    final op = v[1];
+    final res = v[2];
+    if (res == 0x01) {
+      _retryingControl = false;
+      return;
+    }
+    debugPrint('FTMS CP response op=0x${op.toRadixString(16)} res=0x${res.toRadixString(16)}');
+    // 0x05 = Control Not Permitted -> spróbuj ponownie przejąć kontrolę i powtórzyć komendę
+    if (res == 0x05 && op != 0x00 && !_retryingControl) {
+      _retryingControl = true;
+      final retryCmd = _lastCommand;
+      unawaited(
+        _write([0x00]).then((_) async {
+          if (retryCmd != null && !_disposed) {
+            await _write(retryCmd);
+          }
+          _retryingControl = false;
+        }),
+      );
+    }
+  }
+
   Future<void> _write(List<int> bytes) {
     final cp = _cp;
     if (cp == null || _disposed) return Future.value();
+    if (bytes.isNotEmpty && bytes[0] != 0x00) {
+      _lastCommand = bytes;
+    }
     _writeLock = _writeLock.then((_) async {
       if (_disposed) return;
       try {
