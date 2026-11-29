@@ -26,7 +26,13 @@ class SettingsStore extends ChangeNotifier {
   double weeklyGoalKm = prefs.getDouble('weeklyGoal') ?? 20;
   bool fitshowMiles = prefs.getBool('fsMiles') ?? false;
   bool preferFitShow = prefs.getBool('fsPrefer') ?? false;
+  bool showHeartRate = prefs.getBool('showHr') ?? true;
 
+  void setShowHeartRate(bool v) {
+    prefs.setBool('showHr', showHeartRate = v);
+    notifyListeners();
+}
+  
   String language = prefs.getString('lang') ?? 'system';
 
   void applyLanguage() {
