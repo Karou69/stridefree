@@ -9,8 +9,43 @@ import '../stats.dart';
 import '../widgets.dart';
 import 'import.dart';
 
-String fmtDate(DateTime d) =>
-    '${d.day} ${monthShort[d.month - 1]} ${d.year} · ${d.hour.toString().padLeft(2, '0')}:${d.minute.toString().padLeft(2, '0')}';
+const Map<String, String> _plChartLabels = {
+  'Pt': 'Pn',
+  'Sa': 'Wt',
+  'Ça': 'Śr',
+  'Pe': 'Cz',
+  'Cu': 'Pt',
+  'Ct': 'So',
+  'Pz': 'Nd',
+  'Oca': 'Sty',
+  'Şub': 'Lut',
+  'Mar': 'Mar',
+  'Nis': 'Kwi',
+  'May': 'Maj',
+  'Haz': 'Cze',
+  'Tem': 'Lip',
+  'Ağu': 'Sie',
+  'Eyl': 'Wrz',
+  'Eki': 'Paź',
+  'Kas': 'Lis',
+  'Ara': 'Gru',
+};
+
+String _plWorkoutsCount(int n) {
+  if (n == 1) return '1 trening';
+  final mod10 = n % 10;
+  final mod100 = n % 100;
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) {
+    return '$n treningi';
+  }
+  return '$n treningów';
+}
+
+String fmtDate(DateTime d) {
+  final rawMonth = monthShort[d.month - 1];
+  final month = appLang == AppLang.tr ? (_plChartLabels[rawMonth] ?? rawMonth) : rawMonth;
+  return '${d.day} $month ${d.year} · ${d.hour.toString().padLeft(2, '0')}:${d.minute.toString().padLeft(2, '0')}';
+}
 
 String _fmtMetric(Metric m, double v) => switch (m) {
   Metric.distance => '${v.toStringAsFixed(v >= 100 ? 0 : 1)} km',
@@ -19,7 +54,9 @@ String _fmtMetric(Metric m, double v) => switch (m) {
         ? '${(v / 60).toStringAsFixed(1)} ${tx('sa', 'h')}'
         : '${v.round()} ${tx('dk', 'min')}',
   Metric.calories => '${v.round()} kcal',
-  Metric.count => tx('${v.round()} antrenman', '${v.round()} workouts'),
+  Metric.count => appLang == AppLang.tr
+      ? _plWorkoutsCount(v.round())
+      : '${v.round()} workouts',
 };
 
 class HistoryScreen extends StatefulWidget {
@@ -34,20 +71,45 @@ class _HistoryScreenState extends State<HistoryScreen> {
   Metric metric = Metric.distance;
   int offset = 0;
 
+  Period? _lastPeriod;
+  int? _lastOffset;
+  int? _lastSessionCount;
+  String? _lastFirstId;
+  dynamic _cachedSt;
+  dynamic _cachedPrev;
+
+  void _ensureStats(List<WorkoutSession> sessions) {
+    final count = sessions.length;
+    final firstId = count > 0 ? sessions.first.id : null;
+    if (_cachedSt != null &&
+        _lastPeriod == period &&
+        _lastOffset == offset &&
+        _lastSessionCount == count &&
+        _lastFirstId == firstId) {
+      return;
+    }
+    _lastPeriod = period;
+    _lastOffset = offset;
+    _lastSessionCount = count;
+    _lastFirstId = firstId;
+    _cachedSt = computePeriod(sessions, period, offset);
+    _cachedPrev = period == Period.all
+        ? null
+        : computePeriod(sessions, period, offset - 1);
+  }
+
   @override
   Widget build(BuildContext context) {
     final h = context.watch<HistoryStore>();
     final cs = Theme.of(context).colorScheme;
-    final st = computePeriod(h.sessions, period, offset);
-    final prev = period == Period.all
-        ? null
-        : computePeriod(h.sessions, period, offset - 1);
+    _ensureStats(h.sessions);
+    final st = _cachedSt;
+    final prev = _cachedPrev;
     final canGoBack =
         period != Period.all &&
         h.sessions.any((s) => s.start.isBefore(st.start));
     final best = h.longestRun;
 
-    // Devam eden dönemde önceki dönemin aynı noktasına kadar karşılaştır.
     final ongoing = offset == 0 && period != Period.all;
     final span = DateTime.now().difference(st.start);
     final before = prev == null
@@ -77,12 +139,17 @@ class _HistoryScreenState extends State<HistoryScreen> {
       final up = pct >= 0;
       return Text(
         tx(
-          '${up ? '▲' : '▼'} %${pct.abs()} · $prevName göre',
+          '${up ? '▲' : '▼'} ${pct.abs()}% · $prevName',
           '${up ? '▲' : '▼'} ${pct.abs()}% vs $prevName',
         ),
         style: TextStyle(fontSize: 12, color: up ? cs.primary : cs.error),
       );
     }
+
+    final rawLabels = (st.labels as List<String>);
+    final chartLabels = appLang == AppLang.tr
+        ? rawLabels.map((l) => _plChartLabels[l] ?? l).toList(growable: false)
+        : rawLabels;
 
     return Scaffold(
       appBar: AppBar(
@@ -130,7 +197,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
                         child: Column(
                           children: [
                             Text(
-                              st.title,
+                              tx(st.title, st.title),
                               style: Theme.of(context).textTheme.titleMedium,
                             ),
                             Text(
@@ -155,7 +222,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
                     padding: const EdgeInsets.symmetric(horizontal: 8),
                     child: PeriodBarChart(
                       values: st.values(metric),
-                      labels: st.labels,
+                      labels: chartLabels,
                       highlight: st.todayIndex,
                       format: (v) => _fmtMetric(metric, v),
                     ),
@@ -228,79 +295,77 @@ class _HistoryScreenState extends State<HistoryScreen> {
                 value: fmtPace(st.avgPace),
                 unit: '/km',
                 icon: Icons.speed,
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 8),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: _Record(
-                      icon: Icons.whatshot,
-                      label: tx('Seri', 'Streak'),
-                      value: tx(
-                        '${h.streakDays} gün',
-                        '${h.streakDays} ${h.streakDays == 1 ? 'day' : 'days'}',
-                      ),
-                    ),
-                  ),
-                  Expanded(
-                    child: _Record(
-                      icon: Icons.emoji_events,
-                      label: tx('En uzun koşu', 'Longest run'),
-                      value: best == null
-                          ? '--'
-                          : '${best.distanceKm.toStringAsFixed(2)} km',
-                    ),
-                  ),
-                  Expanded(
-                    child: _Record(
-                      icon: Icons.all_inclusive,
-                      label: tx('Toplam', 'Total'),
-                      value: '${h.totalKm.toStringAsFixed(0)} km',
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-          const SizedBox(height: 16),
-          Text(
-            tx(
-              '${st.title} · ${st.count} antrenman',
-              '${st.title} · ${st.count} ${st.count == 1 ? 'workout' : 'workouts'}',
-            ),
-            style: Theme.of(context).textTheme.titleMedium,
-          ),
-          const SizedBox(height: 4),
-          if (st.sessions.isEmpty)
-            Padding(
-              padding: const EdgeInsets.all(32),
-              child: Center(
-                child: Text(
-                  h.sessions.isEmpty
-                      ? tx(
-                          'Henüz antrenman yok. İlk koşunu yap!',
-                          'No workouts yet. Go for your first run!',
-                        )
-                      : tx(
-                          'Bu dönemde antrenman yok.',
-                          'No workouts in this period.',
-                        ),
-                  style: TextStyle(color: cs.onSurfaceVariant),
-                ),
-              ),
-            ),
-          for (final s in st.sessions) _SessionTile(s: s, h: h),
-        ],
-      ),
-    );
-  }
+),
+],
+),
+const SizedBox(height: 8),
+Card(
+child: Padding(
+padding: const EdgeInsets.symmetric(vertical: 8),
+child: Row(
+children: [
+Expanded(
+child: _Record(
+icon: Icons.whatshot,
+label: tx('Seri', 'Streak'),
+value: tx(
+'${h.streakDays} gün',
+'${h.streakDays} ${h.streakDays == 1 ? 'day' : 'days'}',
+),
+),
+),
+Expanded(
+child: _Record(
+icon: Icons.emoji_events,
+label: tx('En uzun koşu', 'Longest run'),
+value: best == null
+? '--'
+: '${best.distanceKm.toStringAsFixed(2)} km',
+),
+),
+Expanded(
+child: _Record(
+icon: Icons.all_inclusive,
+label: tx('Toplam', 'Total'),
+value: '${h.totalKm.toStringAsFixed(0)} km',
+),
+),
+],
+),
+),
+),
+const SizedBox(height: 16),
+Text(
+appLang == AppLang.tr
+? '${tx(st.title, st.title)} · ${_plWorkoutsCount(st.count)}'
+: '${st.title} · ${st.count} ${st.count == 1 ? 'workout' : 'workouts'}',
+style: Theme.of(context).textTheme.titleMedium,
+),
+const SizedBox(height: 4),
+if (st.sessions.isEmpty)
+Padding(
+padding: const EdgeInsets.all(32),
+child: Center(
+child: Text(
+h.sessions.isEmpty
+? tx(
+'Henüz antrenman yok. İlk koşunu yap!',
+'No workouts yet. Go for your first run!',
+)
+: tx(
+'Bu dönemde antrenman yok.',
+'No workouts in this period.',
+),
+style: TextStyle(color: cs.onSurfaceVariant),
+),
+),
+),
+for (final s in st.sessions) _SessionTile(s: s, h: h),
+],
+),
+);
 }
-
+}
 class _Record extends StatelessWidget {
   final IconData icon;
   final String label, value;
@@ -419,7 +484,7 @@ class SessionDetailScreen extends StatelessWidget {
                 Text(s.title, style: Theme.of(context).textTheme.titleLarge),
               const SizedBox(height: 12),
               GridView(
-                gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
+                gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
                   maxCrossAxisExtent: 150,
                   mainAxisExtent: 80,
                   mainAxisSpacing: 8,
