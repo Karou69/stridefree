@@ -263,7 +263,6 @@ class HistoryStore extends ChangeNotifier {
       DateTime.utc(t.year, t.month, t.day).millisecondsSinceEpoch ~/ 86400000;
 
   int importMany(Iterable<WorkoutSession> incoming) {
-    // Indeksowanie po dniu pozwala sprawdzać duplikaty w czasie O(1)
     final byDay = <int, List<WorkoutSession>>{};
     for (final s in sessions) {
       (byDay[_dayBucket(s.start)] ??= []).add(s);
@@ -349,7 +348,7 @@ class HistoryStore extends ChangeNotifier {
     final end = DateTime(monday.year, monday.month, monday.day + 7);
     final out = List<double>.filled(7, 0);
     for (final s in sessions) {
-      if (s.start.isBefore(monday)) break; // sessions posortowane malejąco
+      if (s.start.isBefore(monday)) break;
       if (s.start.isBefore(end)) {
         out[s.start.weekday - 1] += s.distanceKm;
       }
@@ -475,7 +474,6 @@ class DeviceManager extends ChangeNotifier {
     for (var i = 0; i < 24 && keepAlive && treadmill == null; i++) {
       await Future.delayed(const Duration(seconds: 5));
       if (!keepAlive || treadmill != null) break;
-      // Co drugą nieudaną próbę odświeżamy skanowanie BLE (pomaga z cache GATT na Androidzie)
       if (i >= 2 && i.isEven && dev != null && !FlutterBluePlus.isScanningNow) {
         try {
           await FlutterBluePlus.startScan(timeout: const Duration(seconds: 3));
@@ -662,7 +660,8 @@ class WorkoutController extends ChangeNotifier {
           : '${tx('Cel', 'Goal')}: ${goal.label}');
 
   Future<void> begin({WorkoutProgram? program, Goal goal = Goal.none}) async {
-    if (dev.treadmill == null || active) return;
+    final t = dev.treadmill;
+    if (t == null || active) return;
     this.program = program;
     this.goal = goal;
     if (program != null) {
@@ -678,6 +677,8 @@ class WorkoutController extends ChangeNotifier {
     state = RunState.countdown;
     countdown = 3;
     notifyListeners();
+    // Wyślij start do bieżni od razu, żeby odliczała 3..2..1 równocześnie z aplikacją
+    unawaited(t.start());
     _timer = Timer.periodic(const Duration(seconds: 1), (_) async {
       if (state != RunState.countdown) return;
       countdown--;
@@ -733,7 +734,6 @@ class WorkoutController extends ChangeNotifier {
     state = RunState.running;
     dev.keepAlive = true;
     WorkoutBackground.start(title, tx('Trening rozpoczęty', 'Workout started'));
-    await t.start();
     if (program != null) {
       _applySegment(0);
     } else {
@@ -1012,14 +1012,12 @@ class WorkoutController extends ChangeNotifier {
 
   WorkoutSession? finish() {
     if (state == RunState.idle) return null;
-    final wasCountdown = state == RunState.countdown;
     if (state == RunState.running) _pauseClock();
     _timer?.cancel();
     _dataSub?.cancel();
     dev.keepAlive = false;
-    if (!wasCountdown) {
-      dev.treadmill?.stop();
-    }
+    // Zatrzymujemy bieżnię zawsze (również przy anulowaniu w trakcie odliczania 3..2..1)
+    dev.treadmill?.stop();
     WakelockPlus.disable().catchError((_) {});
     WorkoutBackground.stop();
     WorkoutSession? s;
