@@ -517,15 +517,15 @@ class _Metrics extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tiles = [
-      GestureDetector(
-        onTap: onTapDistance,
-        child: MetricTile(
-          label: isEn ? 'Distance 🏟️' : 'Dystans 🏟️',
-          value: (wc.distanceM / 1000).toStringAsFixed(2),
-          unit: 'km',
-          icon: Icons.straighten,
-        ),
-      ),
+         GestureDetector(
+     onTap: onTapDistance,
+     child: MetricTile(
+       label: tx('Mesafe', 'Distance'),
+       value: (wc.distanceM / 1000).toStringAsFixed(2),
+       unit: 'km',
+       icon: Icons.stadium_outlined,
+     ),
+   ),
 
       MetricTile(
         label: tx('Kalori', 'Calories'),
