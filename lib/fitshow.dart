@@ -418,7 +418,7 @@ class FitShowTreadmill extends Treadmill {
 
   @override
   Future<void> setSpeed(double kmh) async {
-    _targetSpeed = kmh.clamp(minSpeed, maxSpeed);
+    _targetSpeed = kmh.clamp(minSpeed, 25.0);
     if (state == fsStateRunning) {
       _sendTarget();
     } else {
