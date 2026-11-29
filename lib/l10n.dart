@@ -1,10 +1,3 @@
-// Basit iki dilli (Türkçe / İngilizce) metin altyapısı.
-//
-// Her metin kullanıldığı yerde iki diliyle yan yana yazılır:
-//   Text(tx('Başla', 'Start'))
-// BuildContext gerektirmez; model, istatistik ve bildirim kodunda da çalışır.
-// Dil değişince uygulama ağacı yeniden kurulur (bkz. main.dart).
-
 import 'dart:ui' show PlatformDispatcher;
 
 enum AppLang { tr, en }
@@ -44,7 +37,7 @@ const Map<String, String> _plDict = {
   'Connect a treadmill first': 'Najpierw połącz bieżnię',
   'Start': 'Start',
 
-  // Ekran treningu i okienko zakończenia
+  // Ekran treningu i podsumowanie
   'Free Run': 'Swobodny bieg',
   'TIME': 'CZAS',
   'SPEED km/h': 'PRĘDKOŚĆ km/h',
@@ -63,6 +56,11 @@ const Map<String, String> _plDict = {
   'Finish workout?': 'Zakończyć trening?',
   'The treadmill will stop and the workout will be saved.': 'Bieżnia zatrzyma się, a trening zostanie zapisany.',
   'Keep going': 'Kontynuuj',
+  'Nice work!': 'Dobra robota!',
+  'Done': 'Gotowe',
+  'Avg speed': 'Śr. prędkość',
+  'Max speed': 'Maks. prędkość',
+  'Heart rate (bpm)': 'Tętno (bpm)',
   'Segment': 'Etap',
   'Next:': 'Następnie:',
   'left': 'pozostało',
@@ -86,9 +84,16 @@ const Map<String, String> _plDict = {
   'Anaerobic': 'Anaerobowa',
   'Maximum': 'Maksymalna',
 
-  // Programy
+  // Programy i edytor programów
   'Built-in programs': 'Wbudowane programy',
   'New program': 'Nowy program',
+  'Edit program': 'Edytuj program',
+  'Name': 'Nazwa',
+  'Description': 'Opis',
+  'time': 'czas',
+  'incline %': 'nachylenie %',
+  'Add segment': 'Dodaj etap',
+  'Add intervals': 'Dodaj interwały',
   'Brisk Walk': 'Szybki marsz',
   '30 min easy-paced walk with a slight incline. Great for beginners.': '30 min spokojnego marszu z lekkim nachyleniem. Świetny dla początkujących.',
   '8 rounds of 30 s sprint / 90 s recovery. Ideal for burning fat.': '8 rund po 30 s sprintu / 90 s odpoczynku. Idealny na spalanie tłuszczu.',
@@ -115,6 +120,9 @@ const Map<String, String> _plDict = {
   'Month': 'Miesiąc',
   'Year': 'Rok',
   'All': 'Wszystko',
+  'This month': 'Ten miesiąc',
+  'This year': 'Ten rok',
+  'All time': 'Cały czas',
   'Count': 'Liczba',
   'Active days': 'Aktywne dni',
   'days': 'dni',
@@ -184,6 +192,11 @@ const Map<String, String> _dynamicTokens = {
   'Aerobic': 'Aerobowa',
   'Anaerobic': 'Anaerobowa',
   'Maximum': 'Maksymalna',
+  'This month': 'Ten miesiąc',
+  'This year': 'Ten rok',
+  'All time': 'Cały czas',
+  'Total ': 'Łącznie ',
+  'Segment ': 'Etap ',
   'target ': 'cel ',
   'max ': 'maks. ',
   'incline ': 'nachylenie ',
