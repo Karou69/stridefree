@@ -131,6 +131,7 @@ class FitShowTreadmill extends Treadmill {
   double _targetSpeed = 0;
   double _targetIncline = 0;
   bool _pendingTarget = false;
+  bool _resumingFromPause = false;
 
   FitShowTreadmill._(this.device, this.speedFactor);
 
@@ -293,7 +294,6 @@ class FitShowTreadmill extends Treadmill {
     _drainQueue();
   }
 
-  /// Składa podzielone pakiety BLE między bajtem startu (0x02) a stopu (0x03)
   void _onRawBytes(List<int> raw) {
     if (_disposed || raw.isEmpty) return;
     _rxBuffer.addAll(raw);
@@ -352,6 +352,10 @@ class FitShowTreadmill extends Treadmill {
     if (st == null) return;
     state = st.state;
 
+    if (state == fsStateRunning || state == fsStateStarting) {
+      _resumingFromPause = false;
+    }
+
     if (state == fsStateRunning && _pendingTarget) {
       _pendingTarget = false;
       _sendTarget();
@@ -379,7 +383,19 @@ class FitShowTreadmill extends Treadmill {
 
   @override
   Future<void> start() async {
+    _resumingFromPause = state == fsStatePaused;
     _send([fsControl, fsCtrlStart]);
+    if (_resumingFromPause) {
+      Future.delayed(const Duration(milliseconds: 1200), () {
+        if (_disposed || !_resumingFromPause || state != fsStatePaused) return;
+        _resumingFromPause = false;
+        _send([fsControl, fsCtrlStop]);
+        Future.delayed(const Duration(milliseconds: 350), () {
+          if (_disposed) return;
+          _send([fsControl, fsCtrlStart]);
+        });
+      });
+    }
     if (_targetSpeed > 0 || _targetIncline > 0) {
       _pendingTarget = true;
     }
@@ -387,11 +403,13 @@ class FitShowTreadmill extends Treadmill {
 
   @override
   Future<void> pause() async {
+    _resumingFromPause = false;
     _send([fsControl, fsCtrlPause]);
   }
 
   @override
   Future<void> stop() async {
+    _resumingFromPause = false;
     _pendingTarget = false;
     _targetSpeed = 0;
     _targetIncline = 0;
@@ -423,6 +441,7 @@ class FitShowTreadmill extends Treadmill {
   Future<void> disconnect() async {
     if (_disposed) return;
     _disposed = true;
+    _resumingFromPause = false;
     _pollTimer?.cancel();
     _queue.clear();
     _rxBuffer.clear();
