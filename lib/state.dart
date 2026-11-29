@@ -1,4 +1,4 @@
-// Uygulama durumu: ayarlar, programlar, geçmiş, cihazlar ve aktif antrenman.
+// Stan aplikacji: ustawienia, programy, historia, urządzenia i aktywny trening.
 import 'dart:async';
 import 'dart:convert';
 
@@ -33,11 +33,15 @@ class SettingsStore extends ChangeNotifier {
     notifyListeners();
   }
 
-  String language = prefs.getString('lang') ?? 'system';
+  String language = switch (prefs.getString('lang')) {
+    'tr' || 'pl' => 'pl',
+    'en' => 'en',
+    _ => 'system',
+  };
 
   void applyLanguage() {
     langOverride = switch (language) {
-      'tr' => AppLang.tr,
+      'pl' => AppLang.pl,
       'en' => AppLang.en,
       _ => null,
     };
@@ -233,10 +237,12 @@ class HistoryStore extends ChangeNotifier {
       now.month,
       now.day,
     ).subtract(Duration(days: now.weekday - 1));
+    final end = DateTime(monday.year, monday.month, monday.day + 7);
     final out = List<double>.filled(7, 0);
     for (final s in sessions) {
-      final d = s.start.difference(monday).inDays;
-      if (!s.start.isBefore(monday) && d < 7) out[d] += s.distanceKm;
+      if (!s.start.isBefore(monday) && s.start.isBefore(end)) {
+        out[s.start.weekday - 1] += s.distanceKm;
+      }
     }
     return out;
   }
@@ -321,7 +327,7 @@ class DeviceManager extends ChangeNotifier {
             _reconnectLoop();
           } else {
             error = tx(
-              'Koşu bandı bağlantısı koptu.',
+              'Utracono połączenie z bieżnią.',
               'Treadmill connection lost.',
             );
             notifyListeners();
@@ -341,71 +347,77 @@ class DeviceManager extends ChangeNotifier {
     if (reconnecting) return;
     reconnecting = true;
     error = tx(
-      'Bağlantı koptu, yeniden bağlanılıyor…',
+      'Połączenie zerwane, ponowne łączenie…',
       'Connection lost, reconnecting…',
     );
     notifyListeners();
     final make = _lastMake!;
     for (var i = 0; i < 24 && keepAlive && treadmill == null; i++) {
-await Future.delayed(const Duration(seconds: 5));
-if (!keepAlive || treadmill != null) break;
-if (await _attach(make)) break;
+      await Future.delayed(const Duration(seconds: 5));
+      if (!keepAlive || treadmill != null) break;
+      if (await _attach(make)) break;
+    }
+    reconnecting = false;
+    error = treadmill == null
+        ? tx(
+            'Nie udało się ponownie połączyć z bieżnią.',
+            'Could not reconnect to the treadmill.',
+          )
+        : null;
+    notifyListeners();
+  }
+
+  void _clearTreadmill() {
+    _dataSub?.cancel();
+    _connSub?.cancel();
+    treadmill = null;
+    last = const TreadmillData();
+    notifyListeners();
+  }
+
+  Future<void> disconnectTreadmill() async {
+    final t = treadmill;
+    _clearTreadmill();
+    await t?.disconnect();
+  }
+
+  Future<void> connectHrm(BluetoothDevice d) async {
+    busy = true;
+    error = null;
+    notifyListeners();
+    try {
+      await disconnectHrm();
+      final m = await HeartRateMonitor.connect(d);
+      hrm = m;
+      _hrSub = m.heartRate.listen((v) {
+        strapHr = v > 0 ? v : null;
+        notifyListeners();
+      });
+    } catch (e) {
+      error = e.toString().replaceFirst('Exception: ', '');
+    }
+    busy = false;
+    notifyListeners();
+  }
+
+  Future<void> disconnectHrm() async {
+    await _hrSub?.cancel();
+    await hrm?.disconnect();
+    hrm = null;
+    strapHr = null;
+    notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _dataSub?.cancel();
+    _connSub?.cancel();
+    _hrSub?.cancel();
+    _dataCtrl.close();
+    super.dispose();
+  }
 }
-reconnecting = false;
-error = treadmill == null
-? tx(
-'Koşu bandına yeniden bağlanılamadı.',
-'Could not reconnect to the treadmill.',
-)
-: null;
-notifyListeners();
-}
-void _clearTreadmill() {
-_dataSub?.cancel();
-_connSub?.cancel();
-treadmill = null;
-last = const TreadmillData();
-notifyListeners();
-}
-Future disconnectTreadmill() async {
-final t = treadmill;
-_clearTreadmill();
-await t?.disconnect();
-}
-Future connectHrm(BluetoothDevice d) async {
-busy = true;
-error = null;
-notifyListeners();
-try {
-await disconnectHrm();
-final m = await HeartRateMonitor.connect(d);
-hrm = m;
-_hrSub = m.heartRate.listen((v) {
-strapHr = v > 0 ? v : null;
-notifyListeners();
-});
-} catch (e) {
-error = e.toString().replaceFirst('Exception: ', '');
-}
-busy = false;
-notifyListeners();
-}
-Future disconnectHrm() async {
-await _hrSub?.cancel();
-await hrm?.disconnect();
-hrm = null;
-strapHr = null;
-notifyListeners();
-}
-@override
-void dispose() {
-_dataSub?.cancel();
-_connSub?.cancel();
-_hrSub?.cancel();
-_dataCtrl.close();
-super.dispose();
-}
-}
+
 // ---------------------------------------------------------------------------
 enum RunState { idle, countdown, running, paused }
 
@@ -515,8 +527,8 @@ class WorkoutController extends ChangeNotifier {
   String get title =>
       program?.name ??
       (goal.type == GoalType.none
-          ? tx('Serbest Koşu', 'Free Run')
-          : '${tx('Hedef', 'Goal')}: ${goal.label}');
+          ? tx('Swobodny bieg', 'Free Run')
+          : '${tx('Cel', 'Goal')}: ${goal.label}');
 
   Future<void> begin({WorkoutProgram? program, Goal goal = Goal.none}) async {
     if (dev.treadmill == null || active) return;
@@ -546,6 +558,8 @@ class WorkoutController extends ChangeNotifier {
     elevationM = 0;
     steps = 0;
     maxSpeed = 0;
+    targetSpeed = 0;
+    targetIncline = 0;
     segmentIndex = -1;
     speedSamples.clear();
     hrSamples.clear();
@@ -576,15 +590,15 @@ class WorkoutController extends ChangeNotifier {
     _startTime = DateTime.now();
     _runningSince = _startTime;
     _lastTick = _startTime;
+    _lastDataAt = _startTime;
     state = RunState.running;
     dev.keepAlive = true;
-    WorkoutBackground.start(title, tx('Antrenman başladı', 'Workout started'));
+    WorkoutBackground.start(title, tx('Trening rozpoczęty', 'Workout started'));
     await t.start();
     if (program != null) {
       _applySegment(0);
     } else {
-      targetSpeed = 3.0;
-      await t.setSpeed(targetSpeed);
+      await setSpeed(3.0);
     }
     _dataSub = dev.data.listen(_onData);
     _timer = Timer.periodic(const Duration(seconds: 1), (_) => _tick());
@@ -711,111 +725,4 @@ class WorkoutController extends ChangeNotifier {
       }
       if (idx >= program!.segments.length) {
         finish();
-        return;
-      }
-      if (idx != segmentIndex) _applySegment(idx);
-    } else {
-      final done = switch (goal.type) {
-        GoalType.none => false,
-        GoalType.time => elapsed >= goal.value * 60,
-        GoalType.distance => distanceM >= goal.value * 1000,
-        GoalType.calories => kcal >= goal.value,
-      };
-      if (done) {
-        finish();
-        return;
-      }
-    }
-    notifyListeners();
-  }
-
-  void _pauseClock() {
-    if (_runningSince != null) {
-      _accumSec +=
-          DateTime.now().difference(_runningSince!).inMilliseconds / 1000;
-      _runningSince = null;
-    }
-    elapsed = _accumSec.floor();
-  }
-
-  void _resumeClock() {
-    _runningSince = DateTime.now();
-    _lastTick = _runningSince;
-  }
-
-  void _creditGap(double sec) {
-    _pendingGap = 0;
-    if (sec <= 0 || _lastV < 0.5) return;
-    if (!_usingDeviceDist) {
-      distanceM += _lastV / 3.6 * sec;
-      elevationM += _lastV / 3.6 * sec * (_lastInc / 100);
-    }
-    kcal += _kcalPerSec(_lastV, _lastInc) * sec;
-    if (!_usingDeviceSteps) {
-      steps += _lastV / 3.6 * sec / strideLengthM(settings.heightCm, _lastV);
-    }
-  }
-
-  double _kcalPerSec(double kmh, double inclinePct) {
-    if (kmh < 0.5) return 0;
-    final v = kmh * 1000 / 60;
-    final g = inclinePct / 100;
-    final vo2 = kmh < 8
-        ? 0.1 * v + 1.8 * v * g + 3.5
-        : 0.2 * v + 0.9 * v * g + 3.5;
-    return vo2 * settings.weightKg / 1000 * 5 / 60;
-  }
-
-  void _applySegment(int i) {
-    segmentIndex = i;
-WorkoutSession? finish() {
-if (state == RunState.idle) return null;
-if (state == RunState.running) _pauseClock();
-_timer?.cancel();
-dataSub?.cancel();
-dev.keepAlive = false;
-dev.treadmill?.stop();
-WakelockPlus.disable().catchError(() {});
-WorkoutBackground.stop();
-WorkoutSession? s;
-if (elapsed >= 20) {
-s = _snapshot(copyLists: true);
-if (s != null) history.add(s);
-}
-_clearAutosave();
-lastFinished = s;
-state = RunState.idle;
-targetSpeed = 0;
-targetIncline = 0;
-pausedByDisconnect = false;
-notifyListeners();
-return s;
-}
-WorkoutSession? lastFinished;
-WorkoutSession? get recoverable {
-if (active) return null;
-final raw = prefs.getString(kActiveWorkout);
-if (raw == null) return null;
-try {
-final s = WorkoutSession.fromJson(
-Map<String, dynamic>.from(jsonDecode(raw) as Map),
-);
-return s.durationSec >= 20 ? s : null;
-} catch () {
-return null;
-}
-}
-void resolveRecovery({required bool save}) {
-final s = recoverable;
-if (save && s != null) history.importMany([s]);
-_clearAutosave();
-notifyListeners();
-}
-@override
-void dispose() {
-_lifecycle.dispose();
-_timer?.cancel();
-_dataSub?.cancel();
-super.dispose();
-}
-  }
+  
