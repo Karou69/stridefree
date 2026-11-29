@@ -27,10 +27,8 @@ class SettingsStore extends ChangeNotifier {
   bool fitshowMiles = prefs.getBool('fsMiles') ?? false;
   bool preferFitShow = prefs.getBool('fsPrefer') ?? false;
 
-  /// Arayüz dili: 'system', 'tr' veya 'en'.
   String language = prefs.getString('lang') ?? 'system';
 
-  /// Kayıtlı dil seçimini l10n katmanına uygular.
   void applyLanguage() {
     langOverride = switch (language) {
       'tr' => AppLang.tr,
@@ -45,16 +43,10 @@ class SettingsStore extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Motorlu eğimi olmayan, ön ayakları kaldırılarak eğim verilen bantlar için.
   bool manualInclineEnabled = prefs.getBool('manIncEnabled') ?? false;
-
-  /// Eğim ayakları şu an takılı mı (antrenman ekranından açılıp kapatılır).
   bool manualInclineActive = prefs.getBool('manIncActive') ?? true;
-
-  /// Ayaklar takılıyken bandın eğimi (%).
   double manualInclinePct = prefs.getDouble('manIncPct') ?? 5;
 
-  /// Manuel eğim kullanılıyorsa değeri, değilse null.
   double? get manualIncline =>
       manualInclineEnabled && manualInclineActive ? manualInclinePct : null;
 
@@ -118,7 +110,6 @@ class SettingsStore extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Nabız bölgesi 1..5 (0 = veri yok)
   int hrZone(int? hr) {
     if (hr == null || hr <= 0) return 0;
     final p = hr / maxHr;
@@ -129,7 +120,6 @@ class SettingsStore extends ChangeNotifier {
     return 5;
   }
 }
-
 // ---------------------------------------------------------------------------
 class ProgramStore extends ChangeNotifier {
   final List<WorkoutProgram> custom = [];
@@ -212,8 +202,6 @@ class HistoryStore extends ChangeNotifier {
     _save();
   }
 
-  /// Aynı antrenman zaten varsa (başlangıç ±2 dk ve benzer süre) atlar.
-  /// Eklenen sayısını döndürür.
   int importMany(Iterable<WorkoutSession> incoming) {
     var added = 0;
     for (final s in incoming) {
@@ -231,7 +219,6 @@ class HistoryStore extends ChangeNotifier {
     return added;
   }
 
-  /// Bu haftanın (Pazartesi başlangıçlı) günlük km toplamları
   List<double> thisWeekKm() {
     final now = DateTime.now();
     final monday = DateTime(
@@ -251,7 +238,6 @@ class HistoryStore extends ChangeNotifier {
   double get totalKcal => sessions.fold(0.0, (a, s) => a + s.kcal);
   int get totalSec => sessions.fold(0, (a, s) => a + s.durationSec);
 
-  /// Art arda antrenman yapılan gün serisi
   int get streakDays {
     if (sessions.isEmpty) return 0;
     final days = sessions
@@ -272,7 +258,6 @@ class HistoryStore extends ChangeNotifier {
       ? null
       : sessions.reduce((a, b) => a.distanceKm >= b.distanceKm ? a : b);
 }
-
 // ---------------------------------------------------------------------------
 class DeviceManager extends ChangeNotifier {
   Treadmill? treadmill;
@@ -282,7 +267,6 @@ class DeviceManager extends ChangeNotifier {
   String? error;
   bool busy = false;
 
-  /// Antrenman sürerken true: bağlantı koparsa otomatik yeniden bağlanmayı dener.
   bool keepAlive = false;
   bool reconnecting = false;
   Future<Treadmill> Function()? _lastMake;
@@ -319,7 +303,7 @@ class DeviceManager extends ChangeNotifier {
       _lastMake = t.isDemo ? null : make;
       _dataSub = t.data.listen((d) {
         last = d;
-        _dataCtrl.add(d);
+        if (!_dataCtrl.isClosed) _dataCtrl.add(d);
         notifyListeners();
       });
       _connSub = t.connection.listen((connected) {
@@ -345,7 +329,6 @@ class DeviceManager extends ChangeNotifier {
     return ok;
   }
 
-  /// Antrenman sırasında bağlantı koparsa 2 dakika boyunca 5 sn arayla yeniden dener.
   Future<void> _reconnectLoop() async {
     if (reconnecting) return;
     reconnecting = true;
@@ -410,8 +393,16 @@ class DeviceManager extends ChangeNotifier {
     strapHr = null;
     notifyListeners();
   }
-}
 
+  @override
+  void dispose() {
+    _dataSub?.cancel();
+    _connSub?.cancel();
+    _hrSub?.cancel();
+    _dataCtrl.close();
+    super.dispose();
+  }
+}
 // ---------------------------------------------------------------------------
 enum RunState { idle, countdown, running, paused }
 
@@ -424,7 +415,6 @@ class WorkoutController extends ChangeNotifier {
   late final AppLifecycleListener _lifecycle;
 
   WorkoutController(this.dev, this.settings, this.history) {
-    // Uygulama arka plana giderken anında kaydet.
     _lifecycle = AppLifecycleListener(
       onHide: _autosave,
       onPause: _autosave,
@@ -451,7 +441,6 @@ class WorkoutController extends ChangeNotifier {
   double _hrSum = 0, _hrWeight = 0;
   int _maxHr = 0;
 
-  /// Bağlantı kopması yüzünden otomatik duraklatıldı
   bool pausedByDisconnect = false;
 
   Timer? _timer;
@@ -461,16 +450,13 @@ class WorkoutController extends ChangeNotifier {
   int? _lastDeviceElapsed;
   DateTime? _lastDataAt;
 
-  // iOS uygulamayı arka planda askıya alır (Bluetooth arka plan modu yok).
-  // Geri dönüldüğünde aradaki süre bandın kendi sayaçlarından telafi edilir.
-  static const _gapThreshold = 15.0; // sn
-  double _pendingGap = 0; // telafi edilmeyi bekleyen askı süresi
-  double _lastV = 0, _lastInc = 0; // askıya alınmadan önceki hız/eğim
+  static const _gapThreshold = 15.0;
+  double _pendingGap = 0;
+  double _lastV = 0, _lastInc = 0;
   int? _lastDeviceSteps;
   bool _usingDeviceSteps = false;
   DateTime? _startTime;
 
-  // Süre gerçek saatten hesaplanır: uygulama bir süre uyusa bile kayma olmaz.
   double _accumSec = 0;
   DateTime? _runningSince;
   DateTime? _lastTick;
@@ -478,9 +464,6 @@ class WorkoutController extends ChangeNotifier {
   int _lastSavedAt = 0;
 
   double get speed => dev.last.speedKmh ?? 0;
-
-  /// Manuel eğim açıksa bandın bildirdiği değer yerine onu kullan
-  /// (bu tür bantlar eğimi bilmez, genelde 0 bildirir).
   double get incline =>
       settings.manualIncline ?? dev.last.inclinePct ?? targetIncline;
   int? get hr => dev.heartRate;
@@ -516,7 +499,6 @@ class WorkoutController extends ChangeNotifier {
     return end - elapsed;
   }
 
-  /// 0..1 – hedefe / programa göre ilerleme (serbest koşuda null)
   double? get progress {
     if (program != null) return (elapsed / program!.totalSec).clamp(0, 1);
     return switch (goal.type) {
@@ -532,8 +514,6 @@ class WorkoutController extends ChangeNotifier {
       (goal.type == GoalType.none
           ? tx('Serbest Koşu', 'Free Run')
           : '${tx('Hedef', 'Goal')}: ${goal.label}');
-
-  // ---------------- akış ----------------
 
   Future<void> begin({WorkoutProgram? program, Goal goal = Goal.none}) async {
     if (dev.treadmill == null || active) return;
@@ -614,11 +594,8 @@ class WorkoutController extends ChangeNotifier {
         ? 0.0
         : now.difference(_lastDataAt!).inMilliseconds / 1000;
     _lastDataAt = now;
-    // Bağlantı koptuysa da bant saymaya devam etmiş olabilir: yeniden bağlanınca say.
     final counting = state == RunState.running || pausedByDisconnect;
 
-    // Askıdan dönüş: bandın süre sayacı ne kadar ilerlediyse o kadarını telafi et
-    // (bant o arada durduysa süre sayacı da durur, fazla sayılmaz).
     if (state == RunState.running && sinceData > _gapThreshold) {
       final e = d.elapsedS;
       final last = _lastDeviceElapsed;
@@ -626,7 +603,6 @@ class WorkoutController extends ChangeNotifier {
       if (e != null && last != null && e >= last) {
         ran = (e - last).toDouble().clamp(0.0, sinceData);
       } else {
-        // Bant süre bildirmiyor: hâlâ dönüyorsa tüm arayı say, durduysa sayma.
         ran = (d.speedKmh ?? 0) >= 0.5 ? sinceData : 0;
       }
       _creditGap(ran);
@@ -637,7 +613,6 @@ class WorkoutController extends ChangeNotifier {
     if (dist != null) {
       if (counting && _lastDeviceDist != null) {
         final delta = dist - _lastDeviceDist!;
-        // 25 km/s'i aşan sıçramalar sayaç sıfırlanması/bozuk veridir.
         final maxDelta = 7 * (sinceData < 1 ? 1 : sinceData) + 100;
         if (delta >= 0 && delta <= maxDelta) {
           distanceM += delta;
@@ -660,20 +635,12 @@ class WorkoutController extends ChangeNotifier {
     }
   }
 
-  /// Adım bandın sayacından değil tahminden mi geliyor
   bool get stepsEstimated => !_usingDeviceSteps;
 
   void _tick() {
-    if (state == RunState.paused) {
-      notifyListeners();
-      return;
-    }
     if (state != RunState.running) return;
 
-    // Bant bağlantısı koptuysa otomatik duraklat (süre ve mesafe saymayı bırak).
     if (dev.treadmill == null) {
-      // Askıdayken koptuysa bandın sayaçları okunamaz: aradaki süreyi son hızla
-      // say (en fazla 1 saat).
       if (_pendingGap > 0) _creditGap(_pendingGap.clamp(0, 3600).toDouble());
       _pauseClock();
       state = RunState.paused;
@@ -689,8 +656,6 @@ class WorkoutController extends ChangeNotifier {
     _lastTick = now;
     elapsed = _elapsedNow();
     if (dt > _gapThreshold) {
-      // Uygulama askıdaydı. Mesafeyi burada tahmin etme; bandın sayaçları gelince
-      // _onData telafi eder (veri gelmeden bağlantı koparsa yukarıda son hızla).
       final dataAlreadyBack =
           _lastDataAt != null &&
           now.difference(_lastDataAt!).inMilliseconds / 1000 < dt;
@@ -775,7 +740,6 @@ class WorkoutController extends ChangeNotifier {
     _lastTick = _runningSince;
   }
 
-  /// Askıdaki [sec] saniyeyi askıdan önceki hız ve eğimle ekle.
   void _creditGap(double sec) {
     _pendingGap = 0;
     if (sec <= 0 || _lastV < 0.5) return;
@@ -789,10 +753,9 @@ class WorkoutController extends ChangeNotifier {
     }
   }
 
-  /// ACSM metabolik denklemleri – kilonuza göre kalori
   double _kcalPerSec(double kmh, double inclinePct) {
     if (kmh < 0.5) return 0;
-    final v = kmh * 1000 / 60; // m/dk
+    final v = kmh * 1000 / 60;
     final g = inclinePct / 100;
     final vo2 = kmh < 8
         ? 0.1 * v + 1.8 * v * g + 3.5
@@ -814,7 +777,7 @@ class WorkoutController extends ChangeNotifier {
     final lim = settings.speedLimit < t.maxSpeed
         ? settings.speedLimit
         : t.maxSpeed;
-    targetSpeed = double.parse(v.clamp(t.minSpeed, lim).toStringAsFixed(1));
+    targetSpeed = (v.clamp(t.minSpeed, lim) * 10).round() / 10;
     notifyListeners();
     await t.setSpeed(targetSpeed);
   }
@@ -822,9 +785,7 @@ class WorkoutController extends ChangeNotifier {
   Future<void> setIncline(double v) async {
     final t = dev.treadmill;
     if (t == null) return;
-    targetIncline = double.parse(
-      v.clamp(t.minIncline, t.maxIncline).toStringAsFixed(1),
-    );
+    targetIncline = (v.clamp(t.minIncline, t.maxIncline) * 10).round() / 10;
     notifyListeners();
     await t.setIncline(targetIncline);
   }
@@ -832,7 +793,6 @@ class WorkoutController extends ChangeNotifier {
   void nudgeSpeed(int dir) => setSpeed(targetSpeed + dir * settings.speedStep);
   void nudgeIncline(int dir) => setIncline(targetIncline + dir);
 
-  /// Duraklat / devam. Bant bağlı değilse devam edemez (false döner).
   Future<bool> togglePause() async {
     final t = dev.treadmill;
     if (state == RunState.running) {
@@ -856,8 +816,7 @@ class WorkoutController extends ChangeNotifier {
     }
     return false;
   }
-
-  WorkoutSession? _snapshot() {
+  WorkoutSession? _snapshot({bool copyLists = false}) {
     if (_startTime == null) return null;
     return WorkoutSession(
       id: _startTime!.microsecondsSinceEpoch.toString(),
@@ -872,12 +831,11 @@ class WorkoutController extends ChangeNotifier {
       elevationM: elevationM,
       steps: steps.round(),
       stepsEstimated: stepsEstimated,
-      speedSamples: List.of(speedSamples),
-      hrSamples: List.of(hrSamples),
+      speedSamples: copyLists ? List.of(speedSamples) : speedSamples,
+      hrSamples: copyLists ? List.of(hrSamples) : hrSamples,
     );
   }
 
-  /// Devam eden antrenmanı telefona yazar; uygulama öldürülse bile kaybolmaz.
   void _autosave() {
     if (state != RunState.running && state != RunState.paused) return;
     if (state == RunState.running) elapsed = _elapsedNow();
@@ -888,7 +846,6 @@ class WorkoutController extends ChangeNotifier {
 
   void _clearAutosave() => prefs.remove(_kActiveWorkout);
 
-  /// Bitirir, kaydeder ve oturumu döndürür (çok kısa ise kaydetmez).
   WorkoutSession? finish() {
     if (state == RunState.idle) return null;
     if (state == RunState.running) _pauseClock();
@@ -900,7 +857,7 @@ class WorkoutController extends ChangeNotifier {
     WorkoutBackground.stop();
     WorkoutSession? s;
     if (elapsed >= 20) {
-      s = _snapshot();
+      s = _snapshot(copyLists: true);
       if (s != null) history.add(s);
     }
     _clearAutosave();
@@ -915,9 +872,6 @@ class WorkoutController extends ChangeNotifier {
 
   WorkoutSession? lastFinished;
 
-  // ---------------- kurtarma ----------------
-
-  /// Önceki çalıştırmada yarım kalmış (uygulama kapanmış) antrenman.
   WorkoutSession? get recoverable {
     if (active) return null;
     final raw = prefs.getString(_kActiveWorkout);
