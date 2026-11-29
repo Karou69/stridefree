@@ -32,6 +32,15 @@ class TreadmillData {
     elapsedS: next.elapsedS ?? elapsedS,
     steps: next.steps ?? steps,
   );
+
+  bool sameValuesAs(TreadmillData other) =>
+      speedKmh == other.speedKmh &&
+      inclinePct == other.inclinePct &&
+      totalDistanceM == other.totalDistanceM &&
+      kcal == other.kcal &&
+      heartRate == other.heartRate &&
+      elapsedS == other.elapsedS &&
+      steps == other.steps;
 }
 
 class Segment {
