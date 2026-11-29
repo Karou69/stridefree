@@ -4,9 +4,9 @@ import 'package:provider/provider.dart';
 import '../l10n.dart';
 import '../models.dart';
 import '../state.dart';
+import '../track_view.dart';
 import '../widgets.dart';
 import 'history.dart';
-import '../track_view.dart';
 
 Future<void> startWorkout(
   BuildContext context, {
@@ -19,7 +19,7 @@ Future<void> startWorkout(
       SnackBar(
         content: Text(
           tx(
-            'Önce bir koşu bandına bağlanın (veya Demo modunu açın).',
+            'Najpierw połącz bieżnię (lub włącz tryb Demo).',
             'Connect to a treadmill first (or turn on Demo mode).',
           ),
         ),
@@ -52,27 +52,28 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (c) => AlertDialog(
-        title: Text(tx('Antrenmanı bitir?', 'Finish workout?')),
+        title: Text(tx('Zakończyć trening?', 'Finish workout?')),
         content: Text(
           tx(
-            'Bant durdurulacak ve antrenman kaydedilecek.',
+            'Bieżnia zatrzyma się, a trening zostanie zapisany.',
             'The treadmill will stop and the workout will be saved.',
           ),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(c, false),
-            child: Text(tx('Devam et', 'Keep going')),
+            child: Text(tx('Kontynuuj', 'Keep going')),
           ),
           FilledButton(
             onPressed: () => Navigator.pop(c, true),
-            child: Text(tx('Bitir', 'Finish')),
+            child: Text(tx('Zakończ', 'Finish')),
           ),
         ],
       ),
     );
     if (ok == true) wc.finish();
   }
+
   @override
   Widget build(BuildContext context) {
     final wc = context.read<WorkoutController>();
@@ -101,7 +102,9 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
     }
 
     if (state == RunState.countdown) {
-      final countdown = context.select<WorkoutController, int>((w) => w.countdown);
+      final countdown = context.select<WorkoutController, int>(
+        (w) => w.countdown,
+      );
       return Scaffold(
         body: Center(
           child: Column(
@@ -119,7 +122,7 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
               ),
               TextButton(
                 onPressed: wc.finish,
-                child: Text(tx('İptal', 'Cancel')),
+                child: Text(tx('Anuluj', 'Cancel')),
               ),
             ],
           ),
@@ -197,9 +200,7 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
                         size: isLandscape ? 24 : 30,
                       ),
                       label: Text(
-                        paused
-                            ? tx('Devam', 'Resume')
-                            : tx('Duraklat', 'Pause'),
+                        paused ? tx('Wznów', 'Resume') : tx('Pauza', 'Pause'),
                         style: TextStyle(fontSize: isLandscape ? 16 : 18),
                       ),
                       onPressed: () async {
@@ -209,7 +210,7 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
                             SnackBar(
                               content: Text(
                                 tx(
-                                  'Koşu bandı bağlı değil. Bağlantı gelince devam edebilirsiniz.',
+                                  'Bieżnia nie jest połączona. Możesz wznowić po ponownym połączeniu.',
                                   'Treadmill not connected. You can resume once it reconnects.',
                                 ),
                               ),
@@ -230,7 +231,7 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
                     ),
                     icon: Icon(Icons.stop_rounded, size: isLandscape ? 24 : 30),
                     label: Text(
-                      tx('Bitir', 'Finish'),
+                      tx('Zakończ', 'Finish'),
                       style: TextStyle(fontSize: isLandscape ? 16 : 18),
                     ),
                     onPressed: () => _confirmStop(context),
@@ -244,6 +245,7 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
     );
   }
 }
+
 class _WorkoutHeader extends StatelessWidget {
   final bool compact;
   const _WorkoutHeader({this.compact = false});
@@ -270,20 +272,23 @@ class _WorkoutHeader extends StatelessWidget {
             Row(
               children: [
                 Text(
-                  isEn
-                      ? 'Segment ${wc.segmentIndex + 1}/${wc.program!.segments.length}'
-                      : 'Etap ${wc.segmentIndex + 1}/${wc.program!.segments.length}',
+                  tx(
+                    'Etap ${wc.segmentIndex + 1}/${wc.program!.segments.length}',
+                    'Segment ${wc.segmentIndex + 1}/${wc.program!.segments.length}',
+                  ),
                   style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
                 ),
                 const Spacer(),
                 Text(
                   next != null
-                      ? (isEn
-                          ? 'Next: ${next.speed.toStringAsFixed(1)} km/h${next.incline > 0 ? ' · ${next.incline.toStringAsFixed(0)}%' : ''} — ${fmtDuration(wc.segmentRemaining)}'
-                          : 'Następnie: ${next.speed.toStringAsFixed(1)} km/h${next.incline > 0 ? ' · ${next.incline.toStringAsFixed(0)}%' : ''} — ${fmtDuration(wc.segmentRemaining)}')
-                      : (isEn
-                          ? 'Last segment — ${fmtDuration(wc.segmentRemaining)}'
-                          : 'Ostatni etap — ${fmtDuration(wc.segmentRemaining)}'),
+                      ? tx(
+                          'Następnie: ${next.speed.toStringAsFixed(1)} km/h${next.incline > 0 ? ' · ${next.incline.toStringAsFixed(0)}%' : ''} — ${fmtDuration(wc.segmentRemaining)}',
+                          'Next: ${next.speed.toStringAsFixed(1)} km/h${next.incline > 0 ? ' · ${next.incline.toStringAsFixed(0)}%' : ''} — ${fmtDuration(wc.segmentRemaining)}',
+                        )
+                      : tx(
+                          'Ostatni etap — ${fmtDuration(wc.segmentRemaining)}',
+                          'Last segment — ${fmtDuration(wc.segmentRemaining)}',
+                        ),
                   style: TextStyle(
                     fontSize: 12,
                     fontWeight: FontWeight.w700,
@@ -302,9 +307,10 @@ class _WorkoutHeader extends StatelessWidget {
           ),
           const SizedBox(height: 4),
           Text(
-            isEn
-                ? 'Goal: ${wc.goal.label} — ${(wc.progress! * 100).round()}%'
-                : 'Cel: ${wc.goal.label} — ${(wc.progress! * 100).round()}%',
+            tx(
+              'Cel: ${wc.goal.label} — ${(wc.progress! * 100).round()}%',
+              'Goal: ${wc.goal.label} — ${(wc.progress! * 100).round()}%',
+            ),
             style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
           ),
         ],
@@ -329,16 +335,16 @@ class _WorkoutHeader extends StatelessWidget {
                   child: Text(
                     dev.reconnecting
                         ? tx(
-                            'Bant bağlantısı koptu. Antrenman duraklatıldı ve kaydedildi; yeniden bağlanılıyor…',
+                            'Utracono połączenie z bieżnią. Trening wstrzymany i zapisany; ponowne łączenie…',
                             'Treadmill connection lost. Workout paused and saved; reconnecting…',
                           )
                         : dev.connected
                         ? tx(
-                            'Bağlantı geri geldi. Devam etmek için "Devam"a basın.',
+                            'Połączenie przywrócone. Naciśnij „Wznów”, aby kontynuować.',
                             'Connection restored. Tap "Resume" to continue.',
                           )
                         : tx(
-                            'Banda bağlanılamadı. Antrenmanınız kayıtlı; "Bitir" ile kaydedebilirsiniz.',
+                            'Nie udało się ponownie połączyć z bieżnią. Trening został zachowany; naciśnij „Zakończ”, aby go zapisać.',
                             'Could not reconnect to the treadmill. Your workout is kept; tap "Finish" to save it.',
                           ),
                     style: TextStyle(color: cs.onErrorContainer),
@@ -389,13 +395,14 @@ class _LiveWorkoutStatsState extends State<_LiveWorkoutStats> {
               Expanded(
                 child: _Hero(
                   label: paused
-                      ? tx('DURAKLATILDI', 'PAUSED')
-                      : tx('SÜRE', 'TIME'),
+                      ? tx('PAUZA', 'PAUSED')
+                      : tx('CZAS', 'TIME'),
                   value: fmtDuration(wc.elapsed),
                   sub: remainingTotal != null
-                      ? (isEn
-                          ? '${fmtDuration(remainingTotal.clamp(0, 99999))} left'
-                          : 'zostało ${fmtDuration(remainingTotal.clamp(0, 99999))}')
+                      ? tx(
+                          'zostało ${fmtDuration(remainingTotal.clamp(0, 99999))}',
+                          '${fmtDuration(remainingTotal.clamp(0, 99999))} left',
+                        )
                       : null,
                   color: paused ? cs.tertiary : null,
                   compact: isLandscape,
@@ -407,18 +414,20 @@ class _LiveWorkoutStatsState extends State<_LiveWorkoutStats> {
                   onTap: () => setState(() => _showPaceHero = !_showPaceHero),
                   child: _Hero(
                     label: _showPaceHero
-                        ? (isEn ? 'PACE min/km ⇄' : 'TEMPO min/km ⇄')
-                        : (isEn ? 'SPEED km/h ⇄' : 'PRĘDKOŚĆ km/h ⇄'),
+                        ? tx('TEMPO min/km ⇄', 'PACE min/km ⇄')
+                        : tx('PRĘDKOŚĆ km/h ⇄', 'SPEED km/h ⇄'),
                     value: _showPaceHero
                         ? fmtPace(wc.paceMinPerKm)
                         : wc.speed.toStringAsFixed(1),
                     sub: _showPaceHero
-                        ? (isEn
-                            ? 'target ${fmtPace(targetPace)}'
-                            : 'cel ${fmtPace(targetPace)}')
-                        : (isEn
-                            ? 'target ${wc.targetSpeed.toStringAsFixed(1)}'
-                            : 'cel ${wc.targetSpeed.toStringAsFixed(1)}'),
+                        ? tx(
+                            'cel ${fmtPace(targetPace)}',
+                            'target ${fmtPace(targetPace)}',
+                          )
+                        : tx(
+                            'cel ${wc.targetSpeed.toStringAsFixed(1)}',
+                            'target ${wc.targetSpeed.toStringAsFixed(1)}',
+                          ),
                     color: cs.primary,
                     compact: isLandscape,
                   ),
@@ -428,26 +437,26 @@ class _LiveWorkoutStatsState extends State<_LiveWorkoutStats> {
           ),
           SizedBox(height: isLandscape ? 6 : 12),
           if (_showTrack)
-  Track400View(
-    distanceM: wc.distanceM,
-    speedKmh: wc.speed,
-    hr: hr,
-    onExitTrack: () => setState(() => _showTrack = false),
-  )
-else
-  _Metrics(
-    wc: wc,
-    hr: hr,
-    zone: zone,
-    compact: isLandscape,
-    onTapDistance: () => setState(() => _showTrack = true),
-  ),
-
+            Track400View(
+              distanceM: wc.distanceM,
+              speedKmh: wc.speed,
+              hr: hr,
+              onExitTrack: () => setState(() => _showTrack = false),
+            )
+          else
+            _Metrics(
+              wc: wc,
+              hr: hr,
+              zone: zone,
+              compact: isLandscape,
+              onTapDistance: () => setState(() => _showTrack = true),
+            ),
         ],
       ),
     );
   }
 }
+
 class _Hero extends StatelessWidget {
   final String label, value;
   final String? sub;
@@ -516,25 +525,28 @@ class _Metrics extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final supportsIncline = context.select<DeviceManager, bool>(
+      (d) => d.treadmill?.supportsIncline ?? false,
+    );
     final tiles = [
-         GestureDetector(
-     onTap: onTapDistance,
-     child: MetricTile(
-       label: tx('Mesafe', 'Distance'),
-       value: (wc.distanceM / 1000).toStringAsFixed(2),
-       unit: 'km',
-       icon: Icons.stadium_outlined,
-     ),
-   ),
-
+      GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTapDistance,
+        child: MetricTile(
+          label: tx('Dystans · tor', 'Distance · track'),
+          value: (wc.distanceM / 1000).toStringAsFixed(2),
+          unit: 'km',
+          icon: Icons.stadium_outlined,
+        ),
+      ),
       MetricTile(
-        label: tx('Kalori', 'Calories'),
+        label: tx('Kalorie', 'Calories'),
         value: wc.kcal.toStringAsFixed(0),
         unit: 'kcal',
         icon: Icons.local_fire_department,
       ),
       MetricTile(
-        label: tx('Adım', 'Steps'),
+        label: tx('Kroki', 'Steps'),
         value: fmtSteps(wc.steps.round(), estimated: wc.stepsEstimated),
         icon: Icons.directions_walk,
       ),
@@ -544,25 +556,25 @@ class _Metrics extends StatelessWidget {
         unit: '/km',
         icon: Icons.speed,
       ),
-      if (!wc.settings.manualInclineEnabled)
+      if (!wc.settings.manualInclineEnabled && supportsIncline)
         MetricTile(
-          label: tx('Eğim', 'Incline'),
+          label: tx('Nachylenie', 'Incline'),
           value: wc.incline.toStringAsFixed(1),
           unit: '%',
           icon: Icons.terrain,
         ),
-         if (wc.settings.showHeartRate || hr != null)
+      if (wc.settings.showHeartRate || hr != null)
+        MetricTile(
+          label: zone > 0
+              ? tx('Tętno · ${zoneNames[zone]}', 'HR · ${zoneNames[zone]}')
+              : tx('Tętno', 'Heart rate'),
+          value: hr?.toString() ?? '--',
+          unit: 'bpm',
+          icon: Icons.favorite,
+          color: zone > 0 ? zoneColors[zone] : null,
+        ),
       MetricTile(
-        label: zone > 0
-            ? tx('Nabız · ${zoneNames[zone]}', 'HR · ${zoneNames[zone]}')
-            : tx('Nabız', 'Heart rate'),
-        value: hr?.toString() ?? '--',
-        unit: 'bpm',
-        icon: Icons.favorite,
-        color: zone > 0 ? zoneColors[zone] : null,
-      ),
-      MetricTile(
-        label: tx('Tırmanış', 'Elevation'),
+        label: tx('Wznios', 'Elevation'),
         value: wc.elevationM.toStringAsFixed(0),
         unit: 'm',
         icon: Icons.landscape,
@@ -595,106 +607,4 @@ class _Controls extends StatelessWidget {
   static const _speedPresets = [3.0, 5.0, 6.5, 8.0, 10.0, 12.0];
   static const _inclinePresets = [0.0, 3.0, 6.0, 9.0, 12.0];
 
-  @override
-  Widget build(BuildContext context) {
-    final wc = context.read<WorkoutController>();
-    final hasProgram = context.select<WorkoutController, bool>(
-      (w) => w.program != null,
-    );
-    final targetSpeed = context.select<WorkoutController, double>(
-      (w) => w.targetSpeed,
-    );
-    final targetIncline = context.select<WorkoutController, double>(
-      (w) => w.targetIncline,
-    );
-    final supportsIncline = context.select<DeviceManager, bool>(
-      (d) => d.treadmill?.supportsIncline ?? false,
-    );
-    final manualEnabled = context.select<SettingsStore, bool>(
-      (s) => s.manualInclineEnabled,
-    );
-    final manualActive = context.select<SettingsStore, bool>(
-      (s) => s.manualInclineActive,
-    );
-    final manualPct = context.select<SettingsStore, double>(
-      (s) => s.manualInclinePct,
-    );
-    final isLandscape =
-        MediaQuery.orientationOf(context) == Orientation.landscape;
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        AdjustControl(
-          label: tx('Hız (km/s)', 'Speed (km/h)'),
-          value: targetSpeed.toStringAsFixed(1),
-          onMinus: () => wc.nudgeSpeed(-1),
-          onPlus: () => wc.nudgeSpeed(1),
-        ),
-        if (!(isLandscape && hasProgram)) ...[
-          const SizedBox(height: 8),
-          Wrap(
-            spacing: 6,
-            runSpacing: 6,
-            alignment: WrapAlignment.center,
-            children: [
-              for (final sp in _speedPresets)
-                ActionChip(
-                  label: Text(sp.toStringAsFixed(sp % 1 == 0 ? 0 : 1)),
-                  onPressed: () => wc.setSpeed(sp),
-                ),
-            ],
-          ),
-        ],
-        if (manualEnabled) ...[
-          SizedBox(height: isLandscape ? 8 : 12),
-          Card(
-            margin: EdgeInsets.zero,
-            child: SwitchListTile(
-              dense: isLandscape,
-              secondary: const Icon(Icons.terrain),
-              title: Text(
-                isEn
-                    ? 'Incline risers fitted (${manualPct.toStringAsFixed(1)}%)'
-                    : 'Podkładki podwyższające (${manualPct.toStringAsFixed(1)}%)',
-              ),
-              subtitle: isLandscape
-                  ? null
-                  : Text(
-                      tx(
-                        'Kalori ve tırmanış bu eğime göre hesaplanır',
-                        'Calories and elevation are calculated for this incline',
-                      ),
-                    ),
-              value: manualActive,
-              onChanged: (v) =>
-                  context.read<SettingsStore>().setManualIncline(active: v),
-            ),
-          ),
-        ] else if (supportsIncline) ...[
-          const SizedBox(height: 12),
-          AdjustControl(
-            label: tx('Eğim (%)', 'Incline (%)'),
-            value: targetIncline.toStringAsFixed(0),
-            onMinus: () => wc.nudgeIncline(-1),
-            onPlus: () => wc.nudgeIncline(1),
-          ),
-          if (!(isLandscape && hasProgram)) ...[
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 6,
-              alignment: WrapAlignment.center,
-              children: [
-                for (final inc in _inclinePresets)
-                  ActionChip(
-                    label: Text('${inc.toStringAsFixed(0)}%'),
-                    onPressed: () => wc.setIncline(inc),
-                  ),
-              ],
-            ),
-          ],
-        ],
-      ],
-    );
-  }
-}
+  @ov
