@@ -153,15 +153,22 @@ const _monthNames = {
   'eyl': 9, 'eki': 10, 'kas': 11, 'ara': 12,
 };
 
+final _dmyRegex = RegExp(
+  r'^(\d{1,2})[./](\d{1,2})[./](\d{4})(?:[ T,]+(\d{1,2}):(\d{2})(?::(\d{2}))?)?',
+);
+
+final _stravaDateRegex = RegExp(
+  r'^([A-Za-zçğıöşüÇĞİÖŞÜąćęłńóśźżĄĆĘŁŃÓŚŹŻ]{3})[a-zçğıöşüąćęłńóśźż]*\.? (\d{1,2}), (\d{4}),? (\d{1,2}):(\d{2}):?(\d{2})? ?([AP]M)?',
+  caseSensitive: false,
+);
+
 /// ISO, "2023-11-05 07:45:12", "05.11.2023 07:45", "Nov 5, 2023, 7:45:12 AM"
 DateTime? parseFlexibleDate(String s) {
   final v = s.trim();
   final iso = DateTime.tryParse(v.replaceFirst(' ', 'T'));
   if (iso != null) return iso;
 
-  final dmy = RegExp(
-    r'^(\d{1,2})[./](\d{1,2})[./](\d{4})(?:[ T,]+(\d{1,2}):(\d{2})(?::(\d{2}))?)?',
-  ).firstMatch(v);
+  final dmy = _dmyRegex.firstMatch(v);
   if (dmy != null) {
     final a = int.parse(dmy[1]!);
     final b = int.parse(dmy[2]!);
@@ -178,10 +185,7 @@ DateTime? parseFlexibleDate(String s) {
     return null;
   }
 
-  final strava = RegExp(
-    r'^([A-Za-zçğıöşüÇĞİÖŞÜąćęłńóśźżĄĆĘŁŃÓŚŹŻ]{3})[a-zçğıöşüąćęłńóśźż]*\.? (\d{1,2}), (\d{4}),? (\d{1,2}):(\d{2}):?(\d{2})? ?([AP]M)?',
-    caseSensitive: false,
-  ).firstMatch(v);
+  final strava = _stravaDateRegex.firstMatch(v);
   if (strava != null) {
     final m = _monthNames[strava[1]!.toLowerCase()];
     if (m == null) return null;
@@ -189,7 +193,6 @@ DateTime? parseFlexibleDate(String s) {
     final ampm = strava[7]?.toUpperCase();
     if (ampm == 'PM' && h < 12) h += 12;
     if (ampm == 'AM' && h == 12) h = 0;
-    // Eksport Stravy podaje czas w UTC
     return DateTime.utc(
       int.parse(strava[3]!),
       m,
@@ -280,16 +283,15 @@ ImportResult parseCsv(String text) {
     final dur = _duration(at(cTime));
     if (start == null || dur == null || dur <= 0) continue;
 
-    // W Stravie pierwsza kolumna "Distance" jest w km, a ostatnia w metrach.
     double km = 0;
     if (isStrava && distCols.length >= 2) {
       km = (_num(at(distCols.last)) ?? 0) / 1000;
     } else if (distCols.isNotEmpty) {
       final v = _num(at(distCols.first)) ?? 0;
-      km = v > 200 ? v / 1000 : v; // > 200 traktuj jako metry
+      km = v > 200 ? v / 1000 : v;
     }
     double maxSpeed = _num(at(cMaxSpeed)) ?? 0;
-    if (isStrava) maxSpeed *= 3.6; // m/s -> km/h
+    if (isStrava) maxSpeed *= 3.6;
 
     out.add(
       WorkoutSession(
@@ -312,79 +314,83 @@ ImportResult parseCsv(String text) {
   return ImportResult(isStrava ? 'Strava' : 'CSV', out);
 }
 
-/// Przybliżony wydatek kaloryczny dla 70 kg, gdy plik nie zawiera kalorii
 double _estimateKcal(double km, int sec) {
   if (km <= 0 || sec <= 0) return 0;
   return km * 70 * (km / (sec / 3600) > 7.5 ? 1.0 : 0.75);
 }
 
 // ---------------------------------------------------------------------------
-// Apple Health (export.xml)
+// Apple Health (export.xml) – wersja buforowa i strumieniowa O(1) RAM
 // ---------------------------------------------------------------------------
 
-String _unescapeXml(String s) => s
-    .replaceAll('&amp;', '&')
-    .replaceAll('&apos;', "'")
-    .replaceAll('&quot;', '"')
-    .replaceAll('&lt;', '<')
-    .replaceAll('&gt;', '>');
+final _attrRegex = RegExp(r'(\w+)="([^"]*)"');
+final _appleDateRegex = RegExp(
+  r'^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2}) ([+-]\d{2})(\d{2})$',
+);
+final _workoutTagRegex = RegExp(r'<Workout\s([^>]*?)(/>|>([\s\S]*?)</Workout>)');
+final _workoutStatsRegex = RegExp(r'<WorkoutStatistics\s([^>]*)/?>');
+
+String _unescapeXml(String s) {
+  if (!s.contains('&')) return s;
+  return s
+      .replaceAll('&amp;', '&')
+      .replaceAll('&apos;', "'")
+      .replaceAll('&quot;', '"')
+      .replaceAll('&lt;', '<')
+      .replaceAll('&gt;', '>');
+}
 
 Map<String, String> _attrs(String s) => {
-  for (final m in RegExp(r'(\w+)="([^"]*)"').allMatches(s))
-    m[1]!: _unescapeXml(m[2]!),
+  for (final m in _attrRegex.allMatches(s)) m[1]!: _unescapeXml(m[2]!),
 };
 
 DateTime? _appleDate(String? s) {
   if (s == null) return null;
-  final m = RegExp(
-    r'^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2}) ([+-]\d{2})(\d{2})$',
-  ).firstMatch(s.trim());
+  final m = _appleDateRegex.firstMatch(s.trim());
   if (m != null) {
     return DateTime.tryParse('${m[1]}T${m[2]}${m[3]}:${m[4]}')?.toLocal();
   }
   return DateTime.tryParse(s);
 }
 
-ImportResult parseAppleHealth(String text) {
-  final out = <WorkoutSession>[];
-  final sources = <String, int>{};
-  final re = RegExp(r'<Workout\s([^>]*?)(/>|>([\s\S]*?)</Workout>)');
-  var seq = 0;
-  for (final m in re.allMatches(text)) {
-    final a = _attrs(m[1]!);
-    final type = a['workoutActivityType'] ?? '';
-    if (!_isRunWalk(type)) continue;
-    final start = _appleDate(a['startDate']);
-    if (start == null) continue;
-    final durRaw = double.tryParse(a['duration'] ?? '') ?? 0;
-    final durSec = switch (a['durationUnit']) {
-      'min' => durRaw * 60,
-      'hr' || 'h' => durRaw * 3600,
-      _ => durRaw,
-    }.round();
-    if (durSec <= 0) continue;
+WorkoutSession? _parseAppleWorkout(
+  String attrsRaw,
+  String body,
+  int seq,
+  Map<String, int> sources,
+) {
+  final a = _attrs(attrsRaw);
+  final type = a['workoutActivityType'] ?? '';
+  if (!_isRunWalk(type)) return null;
+  final start = _appleDate(a['startDate']);
+  if (start == null) return null;
+  final durRaw = double.tryParse(a['duration'] ?? '') ?? 0;
+  final durSec = switch (a['durationUnit']) {
+    'min' => durRaw * 60,
+    'hr' || 'h' => durRaw * 3600,
+    _ => durRaw,
+  }.round();
+  if (durSec <= 0) return null;
 
-    double km = 0, kcal = 0;
-    int? avgHr, maxHr;
-    double toKm(double v, String? unit) => switch (unit) {
-      'mi' => v * 1.60934,
-      'm' => v / 1000,
-      _ => v,
-    };
-    if (a['totalDistance'] != null) {
-      km = toKm(
-        double.tryParse(a['totalDistance']!) ?? 0,
-        a['totalDistanceUnit'],
-      );
-    }
-    if (a['totalEnergyBurned'] != null) {
-      kcal = double.tryParse(a['totalEnergyBurned']!) ?? 0;
-      if (a['totalEnergyBurnedUnit'] == 'kJ') kcal /= 4.184;
-    }
-    final body = m[3] ?? '';
-    for (final st in RegExp(
-      r'<WorkoutStatistics\s([^>]*)/?>',
-    ).allMatches(body)) {
+  double km = 0, kcal = 0;
+  int? avgHr, maxHr;
+  double toKm(double v, String? unit) => switch (unit) {
+    'mi' => v * 1.60934,
+    'm' => v / 1000,
+    _ => v,
+  };
+  if (a['totalDistance'] != null) {
+    km = toKm(
+      double.tryParse(a['totalDistance']!) ?? 0,
+      a['totalDistanceUnit'],
+    );
+  }
+  if (a['totalEnergyBurned'] != null) {
+    kcal = double.tryParse(a['totalEnergyBurned']!) ?? 0;
+    if (a['totalEnergyBurnedUnit'] == 'kJ') kcal /= 4.184;
+  }
+  if (body.isNotEmpty) {
+    for (final st in _workoutStatsRegex.allMatches(body)) {
       final s = _attrs(st[1]!);
       final t = s['type'] ?? '';
       if (t.contains('DistanceWalkingRunning') && km == 0) {
@@ -397,25 +403,109 @@ ImportResult parseAppleHealth(String text) {
         maxHr = double.tryParse(s['maximum'] ?? '')?.round();
       }
     }
-    final src = a['sourceName'] ?? tx('Apple Zdrowie', 'Apple Health');
-    sources[src] = (sources[src] ?? 0) + 1;
-    out.add(
-      WorkoutSession(
-        id: _id(start, seq++),
-        start: start,
-        title: type.contains('Walking')
-            ? tx('Marsz ($src)', 'Walk ($src)')
-            : tx('Bieg ($src)', 'Run ($src)'),
-        durationSec: durSec,
-        distanceKm: km,
-        kcal: kcal > 0 ? kcal : _estimateKcal(km, durSec),
-        maxSpeed: 0,
-        avgHr: avgHr,
-        maxHr: maxHr,
-        source: src,
-      ),
-    );
   }
+  final src = a['sourceName'] ?? tx('Apple Zdrowie', 'Apple Health');
+  sources[src] = (sources[src] ?? 0) + 1;
+  return WorkoutSession(
+    id: _id(start, seq),
+    start: start,
+    title: type.contains('Walking')
+        ? tx('Marsz ($src)', 'Walk ($src)')
+        : tx('Bieg ($src)', 'Run ($src)'),
+    durationSec: durSec,
+    distanceKm: km,
+    kcal: kcal > 0 ? kcal : _estimateKcal(km, durSec),
+    maxSpeed: 0,
+    avgHr: avgHr,
+    maxHr: maxHr,
+    source: src,
+  );
+}
+
+ImportResult parseAppleHealth(String text) {
+  final out = <WorkoutSession>[];
+  final sources = <String, int>{};
+  var seq = 0;
+  for (final m in _workoutTagRegex.allMatches(text)) {
+    final s = _parseAppleWorkout(m[1]!, m[3] ?? '', seq, sources);
+    if (s != null) {
+      out.add(s);
+      seq++;
+    }
+  }
+  return ImportResult(
+    tx('Apple Zdrowie', 'Apple Health'),
+    out,
+    sources: sources,
+  );
+}
+
+/// Strumieniowy parser dużych plików Apple Health (stałe zużycie pamięci ~1-2 MB).
+Future<ImportResult> parseAppleHealthStream(Stream<String> chunks) async {
+  final out = <WorkoutSession>[];
+  final sources = <String, int>{};
+  var seq = 0;
+  var buf = '';
+
+  await for (final chunk in chunks) {
+    buf += chunk;
+    while (true) {
+      final start = buf.indexOf('<Workout');
+      if (start == -1) {
+        if (buf.length > 8) {
+          buf = buf.substring(buf.length - 8);
+        }
+        break;
+      }
+      if (start > 0) {
+        buf = buf.substring(start);
+      }
+      if (buf.length <= 8) break;
+      final nextChar = buf.codeUnitAt(8);
+      final isWs =
+          nextChar == 0x20 ||
+          nextChar == 0x09 ||
+          nextChar == 0x0A ||
+          nextChar == 0x0D;
+      if (!isWs) {
+        buf = buf.substring(8);
+        continue;
+      }
+
+      final gt = buf.indexOf('>', 8);
+      if (gt == -1) break;
+
+      final attrsRaw = buf.substring(9, gt);
+      if (gt > 0 && buf.codeUnitAt(gt - 1) == 0x2F) {
+        final cleanAttrs = attrsRaw.endsWith('/')
+            ? attrsRaw.substring(0, attrsRaw.length - 1)
+            : attrsRaw;
+        final session = _parseAppleWorkout(cleanAttrs, '', seq, sources);
+        if (session != null) {
+          out.add(session);
+          seq++;
+        }
+        buf = buf.substring(gt + 1);
+        continue;
+      }
+
+      final end = buf.indexOf('</Workout>', gt + 1);
+      if (end == -1) {
+        if (buf.length > 2 * 1024 * 1024) {
+          buf = buf.substring(gt + 1);
+        }
+        break;
+      }
+      final body = buf.substring(gt + 1, end);
+      final session = _parseAppleWorkout(attrsRaw, body, seq, sources);
+      if (session != null) {
+        out.add(session);
+        seq++;
+      }
+      buf = buf.substring(end + 10);
+    }
+  }
+
   return ImportResult(
     tx('Apple Zdrowie', 'Apple Health'),
     out,
@@ -461,7 +551,6 @@ List<WorkoutSession> parseTcx(String text) {
         maxHr = max(maxHr, int.tryParse(_text(mx, 'Value') ?? '') ?? 0);
       }
     }
-    // Próbki prędkości i tętna co 5 s z punktów trasy
     final speeds = <double>[];
     final hrs = <int>[];
     DateTime? lastT;
@@ -629,4 +718,127 @@ ImportResult parseBackup(String text) {
   );
 }
 
-// ----
+// ---------------------------------------------------------------------------
+// Eksport TCX
+// ---------------------------------------------------------------------------
+
+String buildTcx(WorkoutSession s) {
+  final startUtc = s.start.toUtc();
+  String iso(DateTime t) => '${t.toUtc().toIso8601String().split('.').first}Z';
+  final b = XmlBuilder();
+  b.processing('xml', 'version="1.0" encoding="UTF-8"');
+  b.element(
+    'TrainingCenterDatabase',
+    nest: () {
+      b.attribute(
+        'xmlns',
+        'http://www.garmin.com/xmlschemas/TrainingCenterDatabase/v2',
+      );
+      b.attribute(
+        'xmlns:ns3',
+        'http://www.garmin.com/xmlschemas/ActivityExtension/v2',
+      );
+      b.element(
+        'Activities',
+        nest: () {
+          b.element(
+            'Activity',
+            nest: () {
+              b.attribute('Sport', 'Running');
+              b.element('Id', nest: iso(startUtc));
+              b.element(
+                'Lap',
+                nest: () {
+                  b.attribute('StartTime', iso(startUtc));
+                  b.element('TotalTimeSeconds', nest: s.durationSec.toString());
+                  b.element(
+                    'DistanceMeters',
+                    nest: (s.distanceKm * 1000).toStringAsFixed(1),
+                  );
+                  if (s.maxSpeed > 0) {
+                    b.element(
+                      'MaximumSpeed',
+                      nest: (s.maxSpeed / 3.6).toStringAsFixed(3),
+                    );
+                  }
+                  b.element('Calories', nest: s.kcal.round().toString());
+                  if (s.avgHr != null) {
+                    b.element(
+                      'AverageHeartRateBpm',
+                      nest: () => b.element('Value', nest: '${s.avgHr}'),
+                    );
+                  }
+                  if (s.maxHr != null) {
+                    b.element(
+                      'MaximumHeartRateBpm',
+                      nest: () => b.element('Value', nest: '${s.maxHr}'),
+                    );
+                  }
+                  b.element('Intensity', nest: 'Active');
+                  b.element('TriggerMethod', nest: 'Manual');
+                  if (s.speedSamples.isNotEmpty) {
+                    b.element(
+                      'Track',
+                      nest: () {
+                        final raw = <double>[0];
+                        for (final v in s.speedSamples) {
+                          raw.add(raw.last + v / 3.6 * 5);
+                        }
+                        final scale = raw.last > 0
+                            ? s.distanceKm * 1000 / raw.last
+                            : 1.0;
+                        for (var i = 0; i < s.speedSamples.length; i++) {
+                          b.element(
+                            'Trackpoint',
+                            nest: () {
+                              b.element(
+                                'Time',
+                                nest: iso(
+                                  startUtc.add(Duration(seconds: (i + 1) * 5)),
+                                ),
+                              );
+                              b.element(
+                                'DistanceMeters',
+                                nest: (raw[i + 1] * scale).toStringAsFixed(1),
+                              );
+                              final h = i < s.hrSamples.length
+                                  ? s.hrSamples[i]
+                                  : 0;
+                              if (h > 0) {
+                                b.element(
+                                  'HeartRateBpm',
+                                  nest: () => b.element('Value', nest: '$h'),
+                                );
+                              }
+                              b.element(
+                                'Extensions',
+                                nest: () {
+                                  b.element(
+                                    'ns3:TPX',
+                                    nest: () {
+                                      b.element(
+                                        'ns3:Speed',
+                                        nest: (s.speedSamples[i] / 3.6)
+                                            .toStringAsFixed(3),
+                                      );
+                                    },
+                                  );
+                                },
+                              );
+                            },
+                          );
+                        }
+                      },
+                    );
+                  }
+                },
+              );
+              b.element('Notes', nest: '${s.title} — StrideFree');
+            },
+          );
+        },
+      );
+    },
+  );
+  return b.buildDocument().toXmlString(pretty: true);
+}
