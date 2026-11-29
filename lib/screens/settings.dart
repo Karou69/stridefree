@@ -26,7 +26,7 @@ class SettingsScreen extends StatelessWidget {
                   value: 'system',
                   label: Text(tx('Sistem', 'System')),
                 ),
-                const ButtonSegment(value: 'tr', label: Text('Türkçe')),
+                const ButtonSegment(value: 'tr', label: Text('Polski')),
                 const ButtonSegment(value: 'en', label: Text('English')),
               ],
               selected: {s.language},
