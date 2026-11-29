@@ -116,6 +116,34 @@ class SettingsScreen extends StatelessWidget {
                 onSelectionChanged: (v) => s.update(step: v.first),
               ),
             ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: Text(
+                tx('Płynne przyspieszanie', 'Smooth speed ramping'),
+              ),
+              subtitle: Text(
+                tx(
+                  'Stopniowo zwiększa i zmniejsza prędkość zamiast nagłych skoków',
+                  'Gradually ramps speed up and down instead of sudden jumps',
+                ),
+              ),
+              value: s.smoothSpeedRamp,
+              onChanged: (v) => s.setNaturalSpeed(ramp: v),
+            ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: Text(
+                tx('Naturalne wahania prędkości', 'Natural pace variations'),
+              ),
+              subtitle: Text(
+                tx(
+                  'Delikatne, losowe zmiany (±0,1–0,4 km/h) jak podczas biegu w terenie',
+                  'Subtle random shifts (±0.1–0.4 km/h) to mimic outdoor running',
+                ),
+              ),
+              value: s.naturalSpeedVariation,
+              onChanged: (v) => s.setNaturalSpeed(variation: v),
+            ),
           ]),
           _Section(tx('Czujnik tętna', 'Heart-rate sensor'), [
             SwitchListTile(
