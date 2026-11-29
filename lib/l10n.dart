@@ -26,7 +26,7 @@ const Map<String, String> _plDict = {
   'Profile': 'Profil',
   'ALL FEATURES FREE': 'WSZYSTKIE FUNKCJE DARMOWE',
   'This week': 'Ten tydzień',
-  'No treadmill connected': 'Nie połączono bieżni',
+  'No treadmill connected': 'Nie połączono z bieżnią',
   'Treadmills with FTMS or FitShow modules are supported': 'Obsługiwane są bieżnie z modułami FTMS lub FitShow',
   'Connect': 'Połącz',
   'Disconnect': 'Rozłącz',
@@ -34,7 +34,7 @@ const Map<String, String> _plDict = {
   'Connecting...': 'Łączenie...',
   'Scanning...': 'Skanowanie...',
   'Demo': 'Demo',
-  'Heart-rate strap (optional)': 'Pas tętna (opcjonalnie)',
+  'Heart-rate strap (optional)': 'Czujnik tętna (opcjonalnie)',
   'Quick start': 'Szybki start',
   'Free': 'Swobodny',
   'Time': 'Czas',
@@ -43,7 +43,7 @@ const Map<String, String> _plDict = {
   'Connect a treadmill first': 'Najpierw połącz bieżnię',
   'Start': 'Start',
 
-  // Ekran treningu
+  // Ekran treningu i okienko zakończenia
   'Free Run': 'Swobodny bieg',
   'TIME': 'CZAS',
   'SPEED km/h': 'PRĘDKOŚĆ km/h',
@@ -59,6 +59,9 @@ const Map<String, String> _plDict = {
   'Resume': 'Wznów',
   'Finish': 'Zakończ',
   'Stop': 'Stop',
+  'Finish workout?': 'Zakończyć trening?',
+  'The treadmill will stop and the workout will be saved.': 'Bieżnia zatrzyma się, a trening zostanie zapisany.',
+  'Keep going': 'Kontynuuj',
   'Segment': 'Etap',
   'Next:': 'Następnie:',
   'left': 'pozostało',
@@ -71,7 +74,7 @@ const Map<String, String> _plDict = {
   'Incline risers fitted': 'Podkładki podwyższające włączone',
   'Calories and elevation are calculated for this incline': 'Kalorie i wznios są obliczane dla tego nachylenia',
 
-  // Strefy tętna (też jako Fallback dla tureckiego)
+  // Strefy tętna
   'Zone 1': 'Strefa 1',
   'Zone 2': 'Strefa 2',
   'Zone 3': 'Strefa 3',
@@ -93,6 +96,11 @@ const Map<String, String> _plDict = {
   'Incline 30': 'Nachylenie 30',
   '12% incline, 4.8 km/h, 30 minutes. The classic incline walk.': '12% nachylenia, 4,8 km/h, 30 minut. Klasyczny marsz pod górę.',
   '5K Prep – Week 1': 'Przygotowanie do 5 km – Tydzień 1',
+  '60 s run / 90 s walk × 8. The plan that takes you from zero to 5K.': '60 s biegu / 90 s marszu × 8. Plan, który zabierze Cię od zera do 5 km.',
+  'Pyramid Run': 'Bieg piramidowy',
+  'Speed 7 → 11 → 7 km/h, 2 min per step.': 'Prędkość 7 → 11 → 7 km/h, 2 min na każdy poziom.',
+  'Fat Burn Zone': 'Strefa spalania tłuszczu',
+  '40 min at a moderate pace, keeps heart rate in the 60–70% zone.': '40 min w umiarkowanym tempie, utrzymuje tętno w strefie 60–70%.',
   'Fat Burn': 'Spalanie tłuszczu',
   'HIIT Intervals': 'Interwały HIIT',
   'Endurance Run': 'Bieg wytrzymałościowy',
@@ -161,24 +169,41 @@ const Map<String, String> _plDict = {
   'StrideFree – an open, free controller app for Bluetooth FTMS and FitShow treadmills. No subscription, no ads, no locked features. Your data is stored only on this device.': 'StrideFree – otwarta, darmowa aplikacja do obsługi bieżni Bluetooth FTMS i FitShow. Bez subskrypcji, bez reklam i bez zablokowanych funkcji. Twoje dane są zapisywane wyłącznie na tym urządzeniu.',
 };
 
-const Map<String, String> _trFallbackDict = {
-  'Isınma': 'Rozgrzewka',
-  'Yağ yakımı': 'Spalanie tłuszczu',
-  'Aerobik': 'Aerobowa',
-  'Anaerobik': 'Anaerobowa',
-  'Maksimum': 'Maksymalna',
-  'Pt': 'Pn',
-  'Sa': 'Wt',
-  'Ça': 'Śr',
-  'Pe': 'Cz',
-  'Cu': 'Pt',
-  'Ct': 'So',
-  'Pz': 'Nd',
+const Map<String, String> _dynamicTokens = {
+  'Warm up': 'Rozgrzewka',
+  'Fat burn': 'Spalanie tłuszczu',
+  'Aerobic': 'Aerobowa',
+  'Anaerobic': 'Anaerobowa',
+  'Maximum': 'Maksymalna',
+  'target ': 'cel ',
+  'max ': 'maks. ',
+  'incline ': 'nachylenie ',
+  '-day streak': ' dni serii',
+  ' days': ' dni',
+  ' workouts': ' treningów',
 };
 
+final RegExp _dynamicRegex = RegExp(
+  _dynamicTokens.keys.map(RegExp.escape).join('|'),
+);
+
+final Map<String, String> _dynamicCache = {};
+
 String tx(String tr, String en) {
-  if (appLang == AppLang.tr) {
-    return _plDict[en] ?? _trFallbackDict[tr] ?? en;
+  if (appLang != AppLang.tr) return en;
+
+  final direct = _plDict[en];
+  if (direct != null) return direct;
+
+  final cached = _dynamicCache[en];
+  if (cached != null) return cached;
+
+  final translated = en.replaceAllMapped(
+    _dynamicRegex,
+    (m) => _dynamicTokens[m.group(0)!]!,
+  );
+  if (_dynamicCache.length < 256) {
+    _dynamicCache[en] = translated;
   }
-  return en;
+  return translated;
 }
