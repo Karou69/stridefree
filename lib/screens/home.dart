@@ -1,4 +1,4 @@
-// Ana ekran: cihaz bağlantısı, haftalık hedef, hızlı başlat.
+// Ekran główny: połączenie z urządzeniami, cel tygodniowy, szybki start.
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -53,7 +53,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     borderRadius: BorderRadius.circular(8),
                   ),
                   child: Text(
-                    tx('TÜM ÖZELLİKLER ÜCRETSİZ', 'ALL FEATURES FREE'),
+                    tx('WSZYSTKIE FUNKCJE DARMOWE', 'ALL FEATURES FREE'),
                     style: TextStyle(
                       fontSize: 10,
                       fontWeight: FontWeight.w800,
@@ -65,11 +65,11 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
             const SizedBox(height: 16),
 
-            // ------- Haftalık hedef -------
+            // ------- Cel tygodniowy -------
             const _WeeklyGoalCard(),
             const SizedBox(height: 12),
 
-            // ------- Cihazlar -------
+            // ------- Urządzenia -------
             const _DeviceCard(),
             if (error != null)
               Padding(
@@ -78,9 +78,9 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
             const SizedBox(height: 20),
 
-            // ------- Hızlı başlat -------
+            // ------- Szybki start -------
             Text(
-              tx('Hızlı başlat', 'Quick start'),
+              tx('Szybki start', 'Quick start'),
               style: Theme.of(context).textTheme.titleMedium,
             ),
             const SizedBox(height: 8),
@@ -88,19 +88,19 @@ class _HomeScreenState extends State<HomeScreen> {
               segments: [
                 ButtonSegment(
                   value: GoalType.none,
-                  label: Text(tx('Serbest', 'Free')),
+                  label: Text(tx('Swobodny', 'Free')),
                 ),
                 ButtonSegment(
                   value: GoalType.time,
-                  label: Text(tx('Süre', 'Time')),
+                  label: Text(tx('Czas', 'Time')),
                 ),
                 ButtonSegment(
                   value: GoalType.distance,
-                  label: Text(tx('Mesafe', 'Distance')),
+                  label: Text(tx('Dystans', 'Distance')),
                 ),
                 ButtonSegment(
                   value: GoalType.calories,
-                  label: Text(tx('Kalori', 'Calories')),
+                  label: Text(tx('Kalorie', 'Calories')),
                 ),
               ],
               showSelectedIcon: false,
@@ -122,9 +122,9 @@ class _HomeScreenState extends State<HomeScreen> {
                 icon: const Icon(Icons.play_arrow_rounded, size: 32),
                 label: Text(
                   connected
-                      ? tx('Başla', 'Start')
+                      ? tx('Start', 'Start')
                       : tx(
-                          'Önce koşu bandına bağlan',
+                          'Najpierw połącz bieżnię',
                           'Connect a treadmill first',
                         ),
                   style: const TextStyle(
@@ -194,7 +194,7 @@ class _WeeklyGoalCard extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    tx('Bu hafta', 'This week'),
+                    tx('Ten tydzień', 'This week'),
                     style: TextStyle(color: cs.onSurfaceVariant),
                   ),
                   Text(
@@ -213,10 +213,9 @@ class _WeeklyGoalCard extends StatelessWidget {
                       ),
                       const SizedBox(width: 4),
                       Text(
-                        tx(
-                          '${hist.streakDays} günlük seri',
-                          '${hist.streakDays}-day streak',
-                        ),
+                        isEn
+                            ? '${hist.streakDays}-day streak'
+                            : '${hist.streakDays} ${hist.streakDays == 1 ? 'dzień' : 'dni'} serii',
                         style: TextStyle(color: cs.onSurfaceVariant),
                       ),
                     ],
@@ -230,6 +229,7 @@ class _WeeklyGoalCard extends StatelessWidget {
     );
   }
 }
+
 class _GoalSlider extends StatelessWidget {
   final GoalType type;
   final double value;
@@ -243,7 +243,7 @@ class _GoalSlider extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final (min, max, div, unit) = switch (type) {
-      GoalType.time => (5.0, 120.0, 23, tx('dk', 'min')),
+      GoalType.time => (5.0, 120.0, 23, 'min'),
       GoalType.distance => (0.5, 42.0, 83, 'km'),
       GoalType.calories => (50.0, 1500.0, 29, 'kcal'),
       GoalType.none => (0.0, 1.0, 1, ''),
@@ -295,12 +295,12 @@ class _DeviceCard extends StatelessWidget {
               ),
             ),
             title: Text(
-              t?.name ?? tx('Koşu bandı bağlı değil', 'No treadmill connected'),
+              t?.name ?? tx('Nie połączono z bieżnią', 'No treadmill connected'),
             ),
             subtitle: Text(
               t == null
                   ? tx(
-                      'FTMS ve FitShow modüllü bantlar desteklenir',
+                      'Obsługiwane są bieżnie z modułami FTMS lub FitShow',
                       'Treadmills with FTMS or FitShow modules are supported',
                     )
                   : tx(
@@ -321,7 +321,7 @@ class _DeviceCard extends StatelessWidget {
                 : t != null
                 ? TextButton(
                     onPressed: dev.disconnectTreadmill,
-                    child: Text(tx('Ayır', 'Disconnect')),
+                    child: Text(tx('Rozłącz', 'Disconnect')),
                   )
                 : null,
           ),
@@ -333,7 +333,7 @@ class _DeviceCard extends StatelessWidget {
                   Expanded(
                     child: FilledButton.tonalIcon(
                       icon: const Icon(Icons.bluetooth_searching),
-                      label: Text(tx('Bağlan', 'Connect')),
+                      label: Text(tx('Połącz', 'Connect')),
                       onPressed: () async {
                         final d = await showScanSheet(
                           context,
@@ -357,7 +357,7 @@ class _DeviceCard extends StatelessWidget {
                 ],
               ),
             ),
-                    if (showHr) ...[
+          if (showHr) ...[
             const Divider(height: 1),
             ListTile(
               dense: true,
@@ -368,7 +368,7 @@ class _DeviceCard extends StatelessWidget {
               title: Text(
                 dev.hrm?.name ??
                     tx(
-                      'Nabız bandı (isteğe bağlı)',
+                      'Czujnik tętna (opcjonalnie)',
                       'Heart-rate strap (optional)',
                     ),
               ),
@@ -378,7 +378,7 @@ class _DeviceCard extends StatelessWidget {
               trailing: dev.hrm != null
                   ? TextButton(
                       onPressed: dev.disconnectHrm,
-                      child: Text(tx('Ayır', 'Disconnect')),
+                      child: Text(tx('Rozłącz', 'Disconnect')),
                     )
                   : TextButton(
                       onPressed: () async {
@@ -388,7 +388,7 @@ class _DeviceCard extends StatelessWidget {
                         );
                         if (d != null) await dev.connectHrm(d);
                       },
-                      child: Text(tx('Bağlan', 'Connect')),
+                      child: Text(tx('Połącz', 'Connect')),
                     ),
             ),
           ],
