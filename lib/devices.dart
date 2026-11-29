@@ -39,10 +39,6 @@ abstract class Treadmill {
   Future<void> disconnect();
 }
 
-// ---------------------------------------------------------------------------
-// FTMS ayrıştırıcı (Fitness Machine Service, Treadmill Data 0x2ACD)
-// ---------------------------------------------------------------------------
-
 class _Reader {
   final List<int> b;
   int i = 0;
@@ -117,10 +113,6 @@ int parseHeartRate(List<int> b) {
   return b[1];
 }
 
-// ---------------------------------------------------------------------------
-// Gerçek FTMS koşu bandı
-// ---------------------------------------------------------------------------
-
 Future<Treadmill> connectAnyTreadmill(
   BluetoothDevice device, {
   required int age,
@@ -151,10 +143,14 @@ Future<Treadmill> connectAnyTreadmill(
     if (fs != null) return fs;
     if (ftms != null) return await FtmsTreadmill.attach(device, ftms);
   } catch (e) {
-    await device.disconnect();
+    try {
+      await device.disconnect();
+    } catch (_) {}
     rethrow;
   }
-  await device.disconnect();
+  try {
+    await device.disconnect();
+  } catch (_) {}
   throw Exception(
     tx(
       'Bu cihazda desteklenen bir koşu bandı protokolü bulunamadı (FTMS veya FitShow).',
@@ -162,6 +158,7 @@ Future<Treadmill> connectAnyTreadmill(
     ),
   );
 }
+
 class FtmsTreadmill extends Treadmill {
   final BluetoothDevice device;
   BluetoothCharacteristic? _cp;
@@ -169,6 +166,8 @@ class FtmsTreadmill extends Treadmill {
   final _conn = StreamController<bool>.broadcast();
   final List<StreamSubscription> _subs = [];
   TreadmillData _merged = const TreadmillData();
+  Future<void> _writeLock = Future.value();
+  bool _disposed = false;
 
   FtmsTreadmill._(this.device);
 
@@ -246,14 +245,18 @@ class FtmsTreadmill extends Treadmill {
     }
   }
 
-  Future<void> _write(List<int> bytes) async {
+  Future<void> _write(List<int> bytes) {
     final cp = _cp;
-    if (cp == null) return;
-    try {
-      await cp.write(bytes, withoutResponse: false);
-    } catch (e) {
-      debugPrint('FTMS yazma hatası: $e');
-    }
+    if (cp == null || _disposed) return Future.value();
+    _writeLock = _writeLock.then((_) async {
+      if (_disposed) return;
+      try {
+        await cp.write(bytes, withoutResponse: false);
+      } catch (e) {
+        debugPrint('FTMS yazma hatası: $e');
+      }
+    });
+    return _writeLock;
   }
 
   @override
@@ -279,6 +282,8 @@ class FtmsTreadmill extends Treadmill {
 
   @override
   Future<void> disconnect() async {
+    if (_disposed) return;
+    _disposed = true;
     for (final s in _subs) {
       await s.cancel();
     }
@@ -293,7 +298,6 @@ class FtmsTreadmill extends Treadmill {
     if (!_data.isClosed) await _data.close();
   }
 }
-
 // ---------------------------------------------------------------------------
 // Demo bandı – cihaz olmadan uygulamayı denemek için
 // ---------------------------------------------------------------------------
@@ -399,27 +403,33 @@ class HeartRateMonitor {
       license: kBleLicense,
       timeout: const Duration(seconds: 15),
     );
-    final services = await device.discoverServices();
-    final svc = services.where((s) => s.uuid == hrService).firstOrNull;
-    final c = svc?.characteristics
-        .where((c) => c.uuid == hrMeasurementChar)
-        .firstOrNull;
-    if (c == null) {
-      await device.disconnect();
-      throw Exception(
-        tx(
-          'Bu cihazda nabız servisi bulunamadı.',
-          'No heart-rate service found on this device.',
-        ),
+    try {
+      final services = await device.discoverServices();
+      final svc = services.where((s) => s.uuid == hrService).firstOrNull;
+      final c = svc?.characteristics
+          .where((c) => c.uuid == hrMeasurementChar)
+          .firstOrNull;
+      if (c == null) {
+        throw Exception(
+          tx(
+            'Bu cihazda nabız servisi bulunamadı.',
+            'No heart-rate service found on this device.',
+          ),
+        );
+      }
+      m._subs.add(
+        c.onValueReceived.listen((v) {
+          if (!m._hr.isClosed) m._hr.add(parseHeartRate(v));
+        }),
       );
+      await c.setNotifyValue(true);
+      return m;
+    } catch (e) {
+      try {
+        await device.disconnect();
+      } catch (_) {}
+      rethrow;
     }
-    m._subs.add(
-      c.onValueReceived.listen((v) {
-        if (!m._hr.isClosed) m._hr.add(parseHeartRate(v));
-      }),
-    );
-    await c.setNotifyValue(true);
-    return m;
   }
 
   Future<void> disconnect() async {
