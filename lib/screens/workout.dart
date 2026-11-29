@@ -133,14 +133,16 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
       onPopInvokedWithResult: (didPop, _) {
         if (!didPop) _confirmStop(context);
       },
-      child: Scaffold(
-        appBar: AppBar(
-          title: Text(wc.title),
-          leading: IconButton(
-            icon: const Icon(Icons.close),
-            onPressed: () => _confirmStop(context),
-          ),
-        ),
+              child: Scaffold(
+        appBar: MediaQuery.orientationOf(context) == Orientation.landscape
+            ? null
+            : AppBar(
+                title: Text(wc.title),
+                leading: IconButton(
+                  icon: const Icon(Icons.close),
+                  onPressed: () => _confirmStop(context),
+                ),
+              ),
         body: SafeArea(
           child: LayoutBuilder(
             builder: (context, c) {
