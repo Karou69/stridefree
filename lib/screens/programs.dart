@@ -24,6 +24,7 @@ class ProgramsScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final store = context.watch<ProgramStore>();
+    final builtIn = builtInPrograms;
     return Scaffold(
       appBar: AppBar(title: Text(tx('Programy', 'Programs'))),
       floatingActionButton: FloatingActionButton.extended(
@@ -31,15 +32,36 @@ class ProgramsScreen extends StatelessWidget {
         label: Text(tx('Nowy program', 'New program')),
         onPressed: () => _openEditor(context, null),
       ),
-      body: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 0, 16, 96),
-        children: [
+      body: CustomScrollView(
+        slivers: [
           if (store.custom.isNotEmpty) ...[
-            _Header(tx('Moje programy', 'My programs')),
-            for (final p in store.custom) _ProgramCard(p),
+            SliverPadding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              sliver: SliverToBoxAdapter(
+                child: _Header(tx('Moje programy', 'My programs')),
+              ),
+            ),
+            SliverPadding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              sliver: SliverList.builder(
+                itemCount: store.custom.length,
+                itemBuilder: (_, i) => _ProgramCard(store.custom[i]),
+              ),
+            ),
           ],
-          _Header(tx('Wbudowane programy', 'Built-in programs')),
-          for (final p in builtInPrograms) _ProgramCard(p),
+          SliverPadding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            sliver: SliverToBoxAdapter(
+              child: _Header(tx('Wbudowane programy', 'Built-in programs')),
+            ),
+          ),
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 96),
+            sliver: SliverList.builder(
+              itemCount: builtIn.length,
+              itemBuilder: (_, i) => _ProgramCard(builtIn[i]),
+            ),
+          ),
         ],
       ),
     );
@@ -570,4 +592,61 @@ class _IntervalDialogState extends State<_IntervalDialog> {
               compact: true,
               label: 'km/h',
               value: fast.toStringAsFixed(1),
- 
+              onMinus: () =>
+                  setState(() => fast = (fast - 0.5).clamp(1.0, 20.0)),
+              onPlus: () =>
+                  setState(() => fast = (fast + 0.5).clamp(1.0, 20.0)),
+            ),
+          ),
+          row(
+            tx('Czas szybkiego', 'Fast time'),
+            AdjustControl(
+              compact: true,
+              label: 's',
+              value: '$fastSec',
+              onMinus: () =>
+                  setState(() => fastSec = (fastSec - 15).clamp(15, 600)),
+              onPlus: () =>
+                  setState(() => fastSec = (fastSec + 15).clamp(15, 600)),
+            ),
+          ),
+          row(
+            tx('Wolno', 'Slow'),
+            AdjustControl(
+              compact: true,
+              label: 'km/h',
+              value: slow.toStringAsFixed(1),
+              onMinus: () =>
+                  setState(() => slow = (slow - 0.5).clamp(1.0, 20.0)),
+              onPlus: () =>
+                  setState(() => slow = (slow + 0.5).clamp(1.0, 20.0)),
+            ),
+          ),
+          row(
+            tx('Czas wolnego', 'Slow time'),
+            AdjustControl(
+              compact: true,
+              label: 's',
+              value: '$slowSec',
+              onMinus: () =>
+                  setState(() => slowSec = (slowSec - 15).clamp(15, 600)),
+              onPlus: () =>
+                  setState(() => slowSec = (slowSec + 15).clamp(15, 600)),
+            ),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: Text(tx('Anuluj', 'Cancel')),
+        ),
+        FilledButton(
+          onPressed: () =>
+              Navigator.pop(context, (reps, fastSec, fast, slowSec, slow)),
+          child: Text(tx('Dodaj', 'Add')),
+        ),
+      ],
+    );
+  }
+}
