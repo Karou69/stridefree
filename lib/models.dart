@@ -1,4 +1,4 @@
-// Veri modelleri: cihaz verisi, program segmentleri, antrenman kayıtları.
+// Modele danych: dane z urządzenia, etapy programów, historia treningów.
 
 import 'l10n.dart';
 
@@ -10,7 +10,7 @@ class TreadmillData {
   final int? heartRate;
   final int? elapsedS;
 
-  /// Bandın saydığı toplam adım (yalnızca bazı bantlar, ör. FitShow)
+  /// Łączna liczba kroków zliczana przez bieżnię (tylko niektóre modele, np. FitShow)
   final int? steps;
 
   const TreadmillData({
@@ -101,8 +101,8 @@ class Goal {
   static const none = Goal(GoalType.none, 0);
 
   String get label => switch (type) {
-    GoalType.none => tx('Serbest', 'Free'),
-    GoalType.time => '${value.toStringAsFixed(0)} ${tx('dk', 'min')}',
+    GoalType.none => tx('Swobodny', 'Free'),
+    GoalType.time => '${value.toStringAsFixed(0)} min',
     GoalType.distance => '${value.toStringAsFixed(1)} km',
     GoalType.calories => '${value.toStringAsFixed(0)} kcal',
   };
@@ -189,7 +189,8 @@ class WorkoutSession {
     source: j['src'] as String?,
   );
 }
-// ---------- Adım tahmini ----------
+
+// ---------- Szacowanie kroków ----------
 
 double strideLengthM(double heightCm, double kmh) {
   final h = heightCm / 100;
@@ -208,7 +209,7 @@ String fmtSteps(int steps, {bool estimated = false}) {
   return estimated ? '≈$s' : s;
 }
 
-// ---------- Biçimlendirme yardımcıları ----------
+// ---------- Pomocniki formatowania ----------
 
 String _two(int v) => v < 10 ? '0$v' : '$v';
 
@@ -228,7 +229,7 @@ String fmtPace(double? minPerKm) {
   return '${total ~/ 60}:${_two(total % 60)}';
 }
 
-// ---------- Hazır programlar (hepsi ücretsiz) ----------
+// ---------- Wbudowane programy ----------
 
 List<Segment> _intervals(
   int reps,
@@ -257,10 +258,11 @@ List<WorkoutProgram> get builtInPrograms {
   return _cachedPrograms = [
     WorkoutProgram(
       id: 'b_walk',
-      name: tx('Tempolu Yürüyüş', 'Brisk Walk'),
-      description: isEn
-          ? '30 min easy-paced walk with a slight incline. Great for beginners.'
-          : '30 min spokojnego marszu z lekkim nachyleniem. Świetny na początek.',
+      name: tx('Szybki marsz', 'Brisk Walk'),
+      description: tx(
+        '30 min spokojnego marszu z lekkim nachyleniem. Świetny na początek.',
+        '30 min easy-paced walk with a slight incline. Great for beginners.',
+      ),
       builtIn: true,
       segments: [
         Segment(durationSec: 300, speed: 4.0),
@@ -273,9 +275,10 @@ List<WorkoutProgram> get builtInPrograms {
     WorkoutProgram(
       id: 'b_hiit',
       name: 'HIIT 20',
-      description: isEn
-          ? '8 rounds of 30 s sprint / 90 s recovery. Ideal for burning fat.'
-          : '8 rund: 30 s sprintu / 90 s odpoczynku. Idealny na spalanie tłuszczu.',
+      description: tx(
+        '8 rund: 30 s sprintu / 90 s odpoczynku. Idealny na spalanie tłuszczu.',
+        '8 rounds of 30 s sprint / 90 s recovery. Ideal for burning fat.',
+      ),
       builtIn: true,
       segments: [
         Segment(durationSec: 180, speed: 5.0),
@@ -285,10 +288,11 @@ List<WorkoutProgram> get builtInPrograms {
     ),
     WorkoutProgram(
       id: 'b_hill',
-      name: tx('Tepe Tırmanışı', 'Hill Climb'),
-      description: isEn
-          ? '25 min of gradually rising incline, focused on leg strength.'
-          : '25 min stopniowo rosnącego nachylenia, wzmacnia mięśnie nóg.',
+      name: tx('Podjazd pod górę', 'Hill Climb'),
+      description: tx(
+        '25 min stopniowo rosnącego nachylenia, wzmacnia mięśnie nóg.',
+        '25 min of gradually rising incline, focused on leg strength.',
+      ),
       builtIn: true,
       segments: [
         Segment(durationSec: 180, speed: 5.0),
@@ -303,10 +307,11 @@ List<WorkoutProgram> get builtInPrograms {
     ),
     WorkoutProgram(
       id: 'b_12330',
-      name: tx('Eğimli 30', 'Incline 30'),
-      description: isEn
-          ? '12% incline, 4.8 km/h, 30 minutes. The classic incline walk.'
-          : '12% nachylenia, 4.8 km/h, 30 minut. Klasyczny marsz pod górę.',
+      name: tx('Nachylenie 30', 'Incline 30'),
+      description: tx(
+        '12% nachylenia, 4,8 km/h, 30 minut. Klasyczny marsz pod górę.',
+        '12% incline, 4.8 km/h, 30 minutes. The classic incline walk.',
+      ),
       builtIn: true,
       segments: [
         Segment(durationSec: 120, speed: 4.0, incline: 4),
@@ -316,10 +321,11 @@ List<WorkoutProgram> get builtInPrograms {
     ),
     WorkoutProgram(
       id: 'b_c25k',
-      name: tx('5K Hazırlık – 1. Hafta', '5K Prep – Week 1'),
-      description: isEn
-          ? '60 s run / 90 s walk × 8. The plan that takes you from zero to 5K.'
-          : '60 s biegu / 90 s marszu × 8. Plan prowadzący od zera do 5 km.',
+      name: tx('Przygotowanie do 5 km – Tydzień 1', '5K Prep – Week 1'),
+      description: tx(
+        '60 s biegu / 90 s marszu × 8. Plan prowadzący od zera do 5 km.',
+        '60 s run / 90 s walk × 8. The plan that takes you from zero to 5K.',
+      ),
       builtIn: true,
       segments: [
         Segment(durationSec: 300, speed: 5.0),
@@ -329,10 +335,11 @@ List<WorkoutProgram> get builtInPrograms {
     ),
     WorkoutProgram(
       id: 'b_pyramid',
-      name: tx('Piramit Koşu', 'Pyramid Run'),
-      description: isEn
-          ? 'Speed 7 → 11 → 7 km/h, 2 min per step.'
-          : 'Prędkość 7 → 11 → 7 km/h, po 2 min na każdy poziom.',
+      name: tx('Bieg piramidowy', 'Pyramid Run'),
+      description: tx(
+        'Prędkość 7 → 11 → 7 km/h, po 2 min na każdy poziom.',
+        'Speed 7 → 11 → 7 km/h, 2 min per step.',
+      ),
       builtIn: true,
       segments: [
         Segment(durationSec: 180, speed: 5.0),
@@ -343,10 +350,11 @@ List<WorkoutProgram> get builtInPrograms {
     ),
     WorkoutProgram(
       id: 'b_fatburn',
-      name: tx('Yağ Yakım Bölgesi', 'Fat Burn Zone'),
-      description: isEn
-          ? '40 min at a moderate pace, keeps heart rate in the 60–70% zone.'
-          : '40 min w umiarkowanym tempie, utrzymuje tętno w strefie 60–70%.',
+      name: tx('Strefa spalania tłuszczu', 'Fat Burn Zone'),
+      description: tx(
+        '40 min w umiarkowanym tempie, utrzymuje tętno w strefie 60–70%.',
+        '40 min at a moderate pace, keeps heart rate in the 60–70% zone.',
+      ),
       builtIn: true,
       segments: [
         Segment(durationSec: 300, speed: 5.0),
