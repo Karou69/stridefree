@@ -1,5 +1,5 @@
-// Programlar: hazır antrenmanlar + sınırsız özel program editörü.
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../l10n.dart';
@@ -35,7 +35,7 @@ class ProgramsScreen extends StatelessWidget {
         padding: const EdgeInsets.fromLTRB(16, 0, 16, 96),
         children: [
           if (store.custom.isNotEmpty) ...[
-            _Header(tx('Moje programy', 'My programs')),
+            _Header(isEn ? 'My programs' : 'Moje programy'),
             for (final p in store.custom) _ProgramCard(p),
           ],
           _Header(tx('Hazır programlar', 'Built-in programs')),
@@ -81,10 +81,7 @@ class _ProgramCard extends StatelessWidget {
                     ),
                   ),
                   Text(
-                    tx(
-                      '${(p.totalSec / 60).round()} min · ~${p.estimatedKm.toStringAsFixed(1)} km',
-                      '${(p.totalSec / 60).round()} min · ~${p.estimatedKm.toStringAsFixed(1)} km',
-                    ),
+                    '${(p.totalSec / 60).round()} min · ~${p.estimatedKm.toStringAsFixed(1)} km',
                     style: TextStyle(color: cs.onSurfaceVariant),
                   ),
                 ],
@@ -111,101 +108,168 @@ void _showDetail(BuildContext context, WorkoutProgram p) {
     context: context,
     showDragHandle: true,
     isScrollControlled: true,
-    builder: (c) {
-      final cs = Theme.of(c).colorScheme;
-      return SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text(p.name, style: Theme.of(c).textTheme.headlineSmall),
-              if (p.description.isNotEmpty)
-                Text(
-                  p.description,
-                  style: TextStyle(color: cs.onSurfaceVariant),
-                ),
-              const SizedBox(height: 16),
-              ProgramChart(program: p, height: 90),
-              const SizedBox(height: 12),
-              Wrap(
-                spacing: 8,
-                children: [
-                  Chip(
-                    avatar: const Icon(Icons.timer, size: 16),
-                    label: Text('${(p.totalSec / 60).round()} min'),
-                  ),
-                  Chip(
-                    avatar: const Icon(Icons.straighten, size: 16),
-                    label: Text('~${p.estimatedKm.toStringAsFixed(1)} km'),
-                  ),
-                  Chip(
-                    avatar: const Icon(Icons.bolt, size: 16),
-                    label: Text(
-                      tx(
-                        'maks. ${p.maxSpeed.toStringAsFixed(1)} km/h',
-                        'max ${p.maxSpeed.toStringAsFixed(1)} km/h',
-                      ),
-                    ),
-                  ),
-                  Chip(
-                    avatar: const Icon(Icons.view_week, size: 16),
-                    label: Text(
-                      appLang == AppLang.tr
-                          ? _plSegments(p.segments.length)
-                          : '${p.segments.length} segments',
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 16),
-              FilledButton.icon(
-                icon: const Icon(Icons.play_arrow_rounded),
-                label: Padding(
-                  padding: const EdgeInsets.all(12),
-                  child: Text(tx('Uruchom program', 'Start program')),
-                ),
-                onPressed: () {
-                  Navigator.pop(c);
-                  startWorkout(context, program: p);
-                },
-              ),
-              const SizedBox(height: 8),
-              Row(
-                children: [
-                  Expanded(
-                    child: OutlinedButton.icon(
-                      icon: Icon(p.builtIn ? Icons.copy : Icons.edit),
-                      label: Text(
-                        p.builtIn
-                            ? tx('Kopiuj i edytuj', 'Copy & edit')
-                            : tx('Edytuj', 'Edit'),
-                      ),
-                      onPressed: () {
-                        Navigator.pop(c);
-                        _openEditor(context, p);
-                      },
-                    ),
-                  ),
-                  if (!p.builtIn) ...[
-                    const SizedBox(width: 8),
-                    IconButton.outlined(
-                      icon: const Icon(Icons.delete_outline),
-                      onPressed: () {
-                        context.read<ProgramStore>().remove(p.id);
-                        Navigator.pop(c);
-                      },
-                    ),
-                  ],
-                ],
-              ),
-            ],
-          ),
-        ),
-      );
-    },
+    builder: (_) => _ProgramDetailSheet(p: p, parentContext: context),
   );
+}
+class _ProgramDetailSheet extends StatefulWidget {
+  final WorkoutProgram p;
+  final BuildContext parentContext;
+  const _ProgramDetailSheet({required this.p, required this.parentContext});
+
+  @override
+  State<_ProgramDetailSheet> createState() => _ProgramDetailSheetState();
+}
+
+class _ProgramDetailSheetState extends State<_ProgramDetailSheet> {
+  int? _selectedIdx;
+
+  void _pickSegment(double dx, double width) {
+    final total = widget.p.totalSec;
+    if (total <= 0 || width <= 0) return;
+    final targetSec = (dx / width).clamp(0.0, 0.9999) * total;
+    var acc = 0;
+    for (var i = 0; i < widget.p.segments.length; i++) {
+      acc += widget.p.segments[i].durationSec;
+      if (targetSec < acc) {
+        if (_selectedIdx != i) {
+          HapticFeedback.selectionClick();
+          setState(() => _selectedIdx = i);
+        }
+        return;
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = widget.p;
+    final cs = Theme.of(context).colorScheme;
+    final sel = (_selectedIdx != null && _selectedIdx! < p.segments.length)
+        ? p.segments[_selectedIdx!]
+        : null;
+    final selPace = (sel != null && sel.speed >= 0.5) ? fmtPace(60 / sel.speed) : null;
+
+    return SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(p.name, style: Theme.of(context).textTheme.headlineSmall),
+            if (p.description.isNotEmpty)
+              Text(p.description, style: TextStyle(color: cs.onSurfaceVariant)),
+            const SizedBox(height: 12),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(
+                color: sel != null ? cs.primaryContainer : cs.surfaceContainerLow,
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Text(
+                sel != null
+                    ? (isEn
+                        ? 'Segment ${_selectedIdx! + 1}/${p.segments.length} · ${fmtDuration(sel.durationSec)} · ${sel.speed.toStringAsFixed(1)} km/h ($selPace/km)${sel.incline > 0 ? ' · ${sel.incline.toStringAsFixed(0)}%' : ''}'
+                        : 'Etap ${_selectedIdx! + 1}/${p.segments.length} · ${fmtDuration(sel.durationSec)} · ${sel.speed.toStringAsFixed(1)} km/h ($selPace/km)${sel.incline > 0 ? ' · ${sel.incline.toStringAsFixed(0)}%' : ''}')
+                    : (isEn
+                        ? 'Touch or slide on bars to inspect speed & pace'
+                        : 'Dotknij lub przesuń po słupkach, aby sprawdzić prędkość i tempo'),
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: sel != null ? FontWeight.w700 : FontWeight.w400,
+                  color: sel != null ? cs.onPrimaryContainer : cs.onSurfaceVariant,
+                ),
+              ),
+            ),
+            const SizedBox(height: 8),
+            LayoutBuilder(
+              builder: (context, constraints) => GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTapDown: (d) =>
+                    _pickSegment(d.localPosition.dx, constraints.maxWidth),
+                onHorizontalDragUpdate: (d) =>
+                    _pickSegment(d.localPosition.dx, constraints.maxWidth),
+                onHorizontalDragEnd: (_) => setState(() => _selectedIdx = null),
+                child: ProgramChart(program: p, height: 90),
+              ),
+            ),
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 8,
+              children: [
+                Chip(
+                  avatar: const Icon(Icons.timer, size: 16),
+                  label: Text('${(p.totalSec / 60).round()} min'),
+                ),
+                Chip(
+                  avatar: const Icon(Icons.straighten, size: 16),
+                  label: Text('~${p.estimatedKm.toStringAsFixed(1)} km'),
+                ),
+                Chip(
+                  avatar: const Icon(Icons.bolt, size: 16),
+                  label: Text(
+                    isEn
+                        ? 'max ${p.maxSpeed.toStringAsFixed(1)} km/h'
+                        : 'maks. ${p.maxSpeed.toStringAsFixed(1)} km/h',
+                  ),
+                ),
+                Chip(
+                  avatar: const Icon(Icons.view_week, size: 16),
+                  label: Text(
+                    appLang == AppLang.tr
+                        ? _plSegments(p.segments.length)
+                        : '${p.segments.length} segments',
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            FilledButton.icon(
+              icon: const Icon(Icons.play_arrow_rounded),
+              label: Padding(
+                padding: const EdgeInsets.all(12),
+                child: Text(isEn ? 'Start program' : 'Uruchom program'),
+              ),
+              onPressed: () {
+                Navigator.pop(context);
+                startWorkout(widget.parentContext, program: p);
+              },
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton.icon(
+                    icon: Icon(p.builtIn ? Icons.copy : Icons.edit),
+                    label: Text(
+                      p.builtIn
+                          ? (isEn ? 'Copy & edit' : 'Kopiuj i edytuj')
+                          : (isEn ? 'Edit' : 'Edytuj'),
+                    ),
+                    onPressed: () {
+                      Navigator.pop(context);
+                      _openEditor(widget.parentContext, p);
+                    },
+                  ),
+                ),
+                if (!p.builtIn) ...[
+                  const SizedBox(width: 8),
+                  IconButton.outlined(
+                    icon: const Icon(Icons.delete_outline),
+                    onPressed: () {
+                      widget.parentContext.read<ProgramStore>().remove(p.id);
+                      Navigator.pop(context);
+                    },
+                  ),
+                ],
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 void _openEditor(BuildContext context, WorkoutProgram? source) {
@@ -226,7 +290,7 @@ void _openEditor(BuildContext context, WorkoutProgram? source) {
           ? 'c_${DateTime.now().microsecondsSinceEpoch}'
           : source.id,
       name: source.builtIn
-          ? tx('${source.name} (kopia)', '${source.name} (copy)')
+          ? (isEn ? '${source.name} (copy)' : '${source.name} (kopia)')
           : source.name,
       description: source.description,
       segments: source.segments.map((s) => s.copy()).toList(),
@@ -254,6 +318,8 @@ class _ProgramEditorState extends State<ProgramEditor> {
   );
   WorkoutProgram get p => widget.draft;
 
+  static const _quickSpeeds = [4.0, 6.0, 8.0, 10.0, 12.0];
+
   @override
   void dispose() {
     name.dispose();
@@ -263,7 +329,7 @@ class _ProgramEditorState extends State<ProgramEditor> {
 
   void _save() {
     p.name = name.text.trim().isEmpty
-        ? tx('Mój program', 'My program')
+        ? (isEn ? 'My program' : 'Mój program')
         : name.text.trim();
     p.description = desc.text.trim();
     context.read<ProgramStore>().upsert(p);
@@ -313,10 +379,9 @@ class _ProgramEditorState extends State<ProgramEditor> {
           ProgramChart(program: p, height: 70),
           const SizedBox(height: 4),
           Text(
-            tx(
-              'Łącznie ${fmtDuration(p.totalSec)} · ~${p.estimatedKm.toStringAsFixed(2)} km',
-              'Total ${fmtDuration(p.totalSec)} · ~${p.estimatedKm.toStringAsFixed(2)} km',
-            ),
+            isEn
+                ? 'Total ${fmtDuration(p.totalSec)} · ~${p.estimatedKm.toStringAsFixed(2)} km'
+                : 'Łącznie ${fmtDuration(p.totalSec)} · ~${p.estimatedKm.toStringAsFixed(2)} km',
             style: TextStyle(color: cs.onSurfaceVariant),
           ),
           const SizedBox(height: 12),
@@ -329,12 +394,12 @@ class _ProgramEditorState extends State<ProgramEditor> {
                     Row(
                       children: [
                         Text(
-                          tx('Etap ${i + 1}', 'Segment ${i + 1}'),
+                          isEn ? 'Segment ${i + 1}' : 'Etap ${i + 1}',
                           style: const TextStyle(fontWeight: FontWeight.w700),
                         ),
                         const Spacer(),
                         IconButton(
-                          tooltip: tx('Duplikuj', 'Duplicate'),
+                          tooltip: isEn ? 'Duplicate' : 'Duplikuj',
                           icon: const Icon(Icons.copy, size: 20),
                           onPressed: () => setState(
                             () =>
@@ -356,7 +421,7 @@ class _ProgramEditorState extends State<ProgramEditor> {
                       children: [
                         AdjustControl(
                           compact: true,
-                          label: tx('czas', 'time'),
+                          label: tx('süre', 'time'),
                           value: fmtDuration(p.segments[i].durationSec),
                           onMinus: () => setState(() {
                             final s = p.segments[i];
@@ -388,7 +453,7 @@ class _ProgramEditorState extends State<ProgramEditor> {
                         ),
                         AdjustControl(
                           compact: true,
-                          label: tx('nachylenie %', 'incline %'),
+                          label: tx('eğim %', 'incline %'),
                           value: p.segments[i].incline.toStringAsFixed(0),
                           onMinus: () => setState(
                             () => p.segments[i].incline =
@@ -401,6 +466,19 @@ class _ProgramEditorState extends State<ProgramEditor> {
                         ),
                       ],
                     ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      children: [
+                        for (final sp in _quickSpeeds)
+                          ActionChip(
+                            visualDensity: VisualDensity.compact,
+                            label: Text('${sp.toStringAsFixed(0)} km/h'),
+                            onPressed: () =>
+                                setState(() => p.segments[i].speed = sp),
+                          ),
+                      ],
+                    ),
                   ],
                 ),
               ),
@@ -411,7 +489,7 @@ class _ProgramEditorState extends State<ProgramEditor> {
               Expanded(
                 child: OutlinedButton.icon(
                   icon: const Icon(Icons.add),
-                  label: Text(tx('Dodaj etap', 'Add segment')),
+                  label: Text(tx('Bölüm ekle', 'Add segment')),
                   onPressed: () => setState(
                     () => p.segments.add(
                       p.segments.isEmpty
@@ -425,7 +503,7 @@ class _ProgramEditorState extends State<ProgramEditor> {
               Expanded(
                 child: OutlinedButton.icon(
                   icon: const Icon(Icons.repeat),
-                  label: Text(tx('Dodaj interwały', 'Add intervals')),
+                  label: Text(tx('Interval ekle', 'Add intervals')),
                   onPressed: _addIntervals,
                 ),
               ),
@@ -459,22 +537,22 @@ class _IntervalDialogState extends State<_IntervalDialog> {
       ),
     );
     return AlertDialog(
-      title: Text(tx('Dodaj blok interwałów', 'Add interval block')),
+      title: Text(isEn ? 'Add interval block' : 'Dodaj blok interwałów'),
       content: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
           row(
-            tx('Powtórzenia', 'Repeats'),
+            isEn ? 'Repeats' : 'Powtórzenia',
             AdjustControl(
               compact: true,
-              label: tx('rundy', 'reps'),
+              label: isEn ? 'reps' : 'rundy',
               value: '$reps',
               onMinus: () => setState(() => reps = (reps - 1).clamp(1, 30)),
               onPlus: () => setState(() => reps = (reps + 1).clamp(1, 30)),
             ),
           ),
           row(
-            tx('Szybko', 'Fast'),
+            isEn ? 'Fast' : 'Szybko',
             AdjustControl(
               compact: true,
               label: 'km/h',
@@ -486,7 +564,7 @@ class _IntervalDialogState extends State<_IntervalDialog> {
             ),
           ),
           row(
-            tx('Czas szybkiego', 'Fast time'),
+            isEn ? 'Fast time' : 'Czas szybkiego',
             AdjustControl(
               compact: true,
               label: 's',
@@ -498,24 +576,24 @@ class _IntervalDialogState extends State<_IntervalDialog> {
             ),
           ),
           row(
-            tx('Wolno', 'Slow'),
-            AdjustControl(
-              compact: true,
-              label: 'km/h',
-              value: slow.toStringAsFixed(1),
-              onMinus: () =>
-                  setState(() => slow = (slow - 0.5).clamp(1.0, 20.0)),
-              onPlus: () =>
-                  setState(() => slow = (slow + 0.5).clamp(1.0, 20.0)),
-            ),
-          ),
-          row(
-            tx('Czas wolnego', 'Slow time'),
-            AdjustControl(
-              compact: true,
-              label: 's',
-              value: '$slowSec',
-              onMinus: () =>
+isEn ? 'Slow' : 'Wolno',
+AdjustControl(
+compact: true,
+label: 'km/h',
+value: slow.toStringAsFixed(1),
+onMinus: () =>
+setState(() => slow = (slow - 0.5).clamp(1.0, 20.0)),
+onPlus: () =>
+setState(() => slow = (slow + 0.5).clamp(1.0, 20.0)),
+),
+),
+row(
+isEn ? 'Slow time' : 'Czas wolnego',
+AdjustControl(
+compact: true,
+label: 's',
+value: '$slowSec',
+onMinus: () =>
 setState(() => slowSec = (slowSec - 15).clamp(15, 600)),
 onPlus: () =>
 setState(() => slowSec = (slowSec + 15).clamp(15, 600)),
@@ -531,7 +609,7 @@ child: Text(tx('Vazgeç', 'Cancel')),
 FilledButton(
 onPressed: () =>
 Navigator.pop(context, (reps, fastSec, fast, slowSec, slow)),
-child: Text(tx('Dodaj', 'Add')),
+child: Text(isEn ? 'Add' : 'Dodaj'),
 ),
 ],
 );
