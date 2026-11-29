@@ -498,12 +498,13 @@ class _Metrics extends StatelessWidget {
         icon: Icons.favorite,
         color: zone > 0 ? zoneColors[zone] : null,
       ),
-      MetricTile(
-        label: tx('Tırmanış', 'Elevation'),
-        value: wc.elevationM.toStringAsFixed(0),
-        unit: 'm',
-        icon: Icons.landscape,
-      ),
+         if (!wc.settings.manualInclineEnabled)
+     MetricTile(
+       label: tx('Tırmanış', 'Elevation'),
+       value: wc.elevationM.toStringAsFixed(0),
+       unit: 'm',
+       icon: Icons.landscape,
+     ),
     ];
     return GridView(
       gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
@@ -576,7 +577,7 @@ child: SwitchListTile(
 secondary: const Icon(Icons.terrain),
 title: Text(
 tx(
-'Eğim ayakları takılı (${manualPct.toStringAsFixed(1)}%)',
+'Podkładki podwyższające (${manualPct.toStringAsFixed(1)}%)',
 'Incline risers fitted (${manualPct.toStringAsFixed(1)}%)',
 ),
 ),
