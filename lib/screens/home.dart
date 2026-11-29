@@ -25,11 +25,9 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final dev = context.watch<DeviceManager>();
-    final hist = context.watch<HistoryStore>();
-    final settings = context.watch<SettingsStore>();
+    final connected = context.select<DeviceManager, bool>((d) => d.connected);
+    final error = context.select<DeviceManager, String?>((d) => d.error);
     final cs = Theme.of(context).colorScheme;
-    final weekKm = hist.thisWeekKm().fold(0.0, (a, b) => a + b);
 
     return Scaffold(
       body: SafeArea(
@@ -68,84 +66,15 @@ class _HomeScreenState extends State<HomeScreen> {
             const SizedBox(height: 16),
 
             // ------- Haftalık hedef -------
-            Card(
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Row(
-                  children: [
-                    SizedBox(
-                      width: 72,
-                      height: 72,
-                      child: Stack(
-                        fit: StackFit.expand,
-                        children: [
-                          CircularProgressIndicator(
-                            value: (weekKm / settings.weeklyGoalKm).clamp(0, 1),
-                            strokeWidth: 8,
-                            backgroundColor: cs.surfaceContainerHighest,
-                            strokeCap: StrokeCap.round,
-                          ),
-                          Center(
-                            child: Text(
-                              isEn
-                                  ? '${(weekKm / settings.weeklyGoalKm * 100).clamp(0, 999).round()}%'
-                                  : '%${(weekKm / settings.weeklyGoalKm * 100).clamp(0, 999).round()}',
-                              style: const TextStyle(
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(width: 16),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            tx('Bu hafta', 'This week'),
-                            style: TextStyle(color: cs.onSurfaceVariant),
-                          ),
-                          Text(
-                            '${weekKm.toStringAsFixed(1)} / ${settings.weeklyGoalKm.toStringAsFixed(0)} km',
-                            style: Theme.of(context).textTheme.titleLarge,
-                          ),
-                          const SizedBox(height: 4),
-                          Row(
-                            children: [
-                              Icon(
-                                Icons.local_fire_department,
-                                size: 16,
-                                color: hist.streakDays > 0
-                                    ? Colors.orangeAccent
-                                    : cs.onSurfaceVariant,
-                              ),
-                              const SizedBox(width: 4),
-                              Text(
-                                tx(
-                                  '${hist.streakDays} günlük seri',
-                                  '${hist.streakDays}-day streak',
-                                ),
-                                style: TextStyle(color: cs.onSurfaceVariant),
-                              ),
-                            ],
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
+            const _WeeklyGoalCard(),
             const SizedBox(height: 12),
 
             // ------- Cihazlar -------
-            _DeviceCard(dev: dev),
-            if (dev.error != null)
+            const _DeviceCard(),
+            if (error != null)
               Padding(
                 padding: const EdgeInsets.only(top: 8),
-                child: Text(dev.error!, style: TextStyle(color: cs.error)),
+                child: Text(error, style: TextStyle(color: cs.error)),
               ),
             const SizedBox(height: 20),
 
@@ -192,7 +121,7 @@ class _HomeScreenState extends State<HomeScreen> {
               child: FilledButton.icon(
                 icon: const Icon(Icons.play_arrow_rounded, size: 32),
                 label: Text(
-                  dev.connected
+                  connected
                       ? tx('Başla', 'Start')
                       : tx(
                           'Önce koşu bandına bağlan',
@@ -203,7 +132,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     fontWeight: FontWeight.w700,
                   ),
                 ),
-                onPressed: dev.connected
+                onPressed: connected
                     ? () => startWorkout(
                         context,
                         goal: goalType == GoalType.none
@@ -220,6 +149,87 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 }
 
+class _WeeklyGoalCard extends StatelessWidget {
+  const _WeeklyGoalCard();
+
+  @override
+  Widget build(BuildContext context) {
+    final hist = context.watch<HistoryStore>();
+    final weeklyGoalKm = context.select<SettingsStore, double>(
+      (s) => s.weeklyGoalKm,
+    );
+    final cs = Theme.of(context).colorScheme;
+    final weekKm = hist.thisWeekKm().fold(0.0, (a, b) => a + b);
+    final pct = (weekKm / weeklyGoalKm * 100).clamp(0, 999).round();
+
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Row(
+          children: [
+            SizedBox(
+              width: 72,
+              height: 72,
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  CircularProgressIndicator(
+                    value: (weekKm / weeklyGoalKm).clamp(0, 1),
+                    strokeWidth: 8,
+                    backgroundColor: cs.surfaceContainerHighest,
+                    strokeCap: StrokeCap.round,
+                  ),
+                  Center(
+                    child: Text(
+                      '$pct%',
+                      style: const TextStyle(fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 16),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    tx('Bu hafta', 'This week'),
+                    style: TextStyle(color: cs.onSurfaceVariant),
+                  ),
+                  Text(
+                    '${weekKm.toStringAsFixed(1)} / ${weeklyGoalKm.toStringAsFixed(0)} km',
+                    style: Theme.of(context).textTheme.titleLarge,
+                  ),
+                  const SizedBox(height: 4),
+                  Row(
+                    children: [
+                      Icon(
+                        Icons.local_fire_department,
+                        size: 16,
+                        color: hist.streakDays > 0
+                            ? Colors.orangeAccent
+                            : cs.onSurfaceVariant,
+                      ),
+                      const SizedBox(width: 4),
+                      Text(
+                        tx(
+                          '${hist.streakDays} günlük seri',
+                          '${hist.streakDays}-day streak',
+                        ),
+                        style: TextStyle(color: cs.onSurfaceVariant),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
 class _GoalSlider extends StatelessWidget {
   final GoalType type;
   final double value;
@@ -263,11 +273,11 @@ class _GoalSlider extends StatelessWidget {
 }
 
 class _DeviceCard extends StatelessWidget {
-  final DeviceManager dev;
-  const _DeviceCard({required this.dev});
+  const _DeviceCard();
 
   @override
   Widget build(BuildContext context) {
+    final dev = context.watch<DeviceManager>();
     final cs = Theme.of(context).colorScheme;
     final t = dev.treadmill;
     return Card(
@@ -293,9 +303,9 @@ class _DeviceCard extends StatelessWidget {
                       'Treadmills with FTMS or FitShow modules are supported',
                     )
                   : tx(
-                      '${(dev.last.speedKmh ?? 0).toStringAsFixed(1)} km/s · '
-                          'maks ${t.maxSpeed.toStringAsFixed(0)} km/s'
-                          '${t.supportsIncline ? ' · eğim %${t.maxIncline.toStringAsFixed(0)}' : ''}',
+                      '${(dev.last.speedKmh ?? 0).toStringAsFixed(1)} km/h · '
+                          'maks. ${t.maxSpeed.toStringAsFixed(0)} km/h'
+                          '${t.supportsIncline ? ' · nachylenie ${t.maxIncline.toStringAsFixed(0)}%' : ''}',
                       '${(dev.last.speedKmh ?? 0).toStringAsFixed(1)} km/h · '
                           'max ${t.maxSpeed.toStringAsFixed(0)} km/h'
                           '${t.supportsIncline ? ' · incline ${t.maxIncline.toStringAsFixed(0)}%' : ''}',
