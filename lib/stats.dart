@@ -6,57 +6,47 @@ enum Period { week, month, year, all }
 
 enum Metric { distance, time, calories, count }
 
-List<String> get monthShort => isEn
-    ? const [
-        'Jan',
-        'Feb',
-        'Mar',
-        'Apr',
-        'May',
-        'Jun',
-        'Jul',
-        'Aug',
-        'Sep',
-        'Oct',
-        'Nov',
-        'Dec',
-      ]
-    : const [
-        'Oca',
-        'Şub',
-        'Mar',
-        'Nis',
-        'May',
-        'Haz',
-        'Tem',
-        'Ağu',
-        'Eyl',
-        'Eki',
-        'Kas',
-        'Ara',
-      ];
-List<String> get monthLong => isEn
-    ? const [
-        'January', 'February', 'March', 'April', 'May', 'June', //
-        'July', 'August', 'September', 'October', 'November', 'December',
-      ]
-    : const [
-        'Ocak', 'Şubat', 'Mart', 'Nisan', 'Mayıs', 'Haziran', //
-        'Temmuz', 'Ağustos', 'Eylül', 'Ekim', 'Kasım', 'Aralık',
-      ];
-List<String> get dayShort => isEn
-    ? const ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su']
-    : const ['Pt', 'Sa', 'Ça', 'Pe', 'Cu', 'Ct', 'Pz'];
+const List<String> _enMonthShort = [
+  'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+  'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+];
+const List<String> _plMonthShort = [
+  'Sty', 'Lut', 'Mar', 'Kwi', 'Maj', 'Cze',
+  'Lip', 'Sie', 'Wrz', 'Paź', 'Lis', 'Gru',
+];
+
+const List<String> _enMonthLong = [
+  'January', 'February', 'March', 'April', 'May', 'June',
+  'July', 'August', 'September', 'October', 'November', 'December',
+];
+const List<String> _plMonthLong = [
+  'Styczeń', 'Luty', 'Marzec', 'Kwiecień', 'Maj', 'Czerwiec',
+  'Lipiec', 'Sierpień', 'Wrzesień', 'Październik', 'Listopad', 'Grudzień',
+];
+
+const List<String> _enDayShort = ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'];
+const List<String> _plDayShort = ['Pn', 'Wt', 'Śr', 'Cz', 'Pt', 'So', 'Nd'];
+
+List<String> get monthShort => isEn ? _enMonthShort : _plMonthShort;
+List<String> get monthLong => isEn ? _enMonthLong : _plMonthLong;
+List<String> get dayShort => isEn ? _enDayShort : _plDayShort;
 
 class PeriodStats {
   final Period period;
-  final DateTime start; // dahil
-  final DateTime end; // hariç
+  final DateTime start;
+  final DateTime end;
   final String title;
   final List<String> labels;
   final List<List<WorkoutSession>> buckets;
   final List<WorkoutSession> sessions;
-  final int todayIndex; // -1: bu dönemde değil
+  final int todayIndex;
+
+  double? _km;
+  int? _sec;
+  double? _kcal;
+  int? _activeDays;
+  WorkoutSession? _best;
+  bool _bestComputed = false;
 
   PeriodStats({
     required this.period,
@@ -69,48 +59,52 @@ class PeriodStats {
     required this.todayIndex,
   });
 
-  double km() => sessions.fold(0.0, (a, s) => a + s.distanceKm);
-  int sec() => sessions.fold(0, (a, s) => a + s.durationSec);
-  double kcal() => sessions.fold(0.0, (a, s) => a + s.kcal);
+  double km() => _km ??= sessions.fold(0.0, (a, s) => a + s.distanceKm);
+  int sec() => _sec ??= sessions.fold(0, (a, s) => a + s.durationSec);
+  double kcal() => _kcal ??= sessions.fold(0.0, (a, s) => a + s.kcal);
   int get count => sessions.length;
 
-  double total(Metric m) => _value(sessions, m);
+  double total(Metric m) => switch (m) {
+    Metric.distance => km(),
+    Metric.time => sec() / 60.0,
+    Metric.calories => kcal(),
+    Metric.count => count.toDouble(),
+  };
 
-  /// Dönem başından itibaren [span] süresi içindeki toplam
-  /// (devam eden dönemi önceki dönemin aynı noktasıyla karşılaştırmak için).
   double totalWithin(Metric m, Duration span) => _value(
-    sessions.where((s) => s.start.difference(start) < span).toList(),
+    sessions.where((s) => s.start.difference(start) < span),
     m,
   );
+
   List<double> values(Metric m) => [for (final b in buckets) _value(b, m)];
 
-  /// En iyi (en uzun mesafeli) antrenman
-  WorkoutSession? get best => sessions.isEmpty
-      ? null
-      : sessions.reduce((a, b) => a.distanceKm >= b.distanceKm ? a : b);
-
-  /// Ortalama tempo dk/km
-  double? get avgPace {
-    final k = km();
-    return k < 0.01 ? null : sec() / 60 / k;
+  WorkoutSession? get best {
+    if (_bestComputed) return _best;
+    _bestComputed = true;
+    return _best = sessions.isEmpty
+        ? null
+        : sessions.reduce((a, b) => a.distanceKm >= b.distanceKm ? a : b);
   }
 
-  int get activeDays => sessions
-      .map((s) => DateTime(s.start.year, s.start.month, s.start.day))
+  double? get avgPace {
+    final k = km();
+    return k < 0.01 ? null : sec() / 60.0 / k;
+  }
+
+  int get activeDays => _activeDays ??= sessions
+      .map((s) => (s.start.year << 9) | (s.start.month << 5) | s.start.day)
       .toSet()
       .length;
 }
-
-double _value(List<WorkoutSession> list, Metric m) => switch (m) {
+double _value(Iterable<WorkoutSession> list, Metric m) => switch (m) {
   Metric.distance => list.fold(0.0, (a, s) => a + s.distanceKm),
-  Metric.time => list.fold(0.0, (a, s) => a + s.durationSec / 60),
+  Metric.time => list.fold(0.0, (a, s) => a + s.durationSec / 60.0),
   Metric.calories => list.fold(0.0, (a, s) => a + s.kcal),
   Metric.count => list.length.toDouble(),
 };
 
 DateTime _day(DateTime d) => DateTime(d.year, d.month, d.day);
 
-/// [offset] 0 = içinde bulunulan dönem, -1 = bir önceki, ...
 PeriodStats computePeriod(
   List<WorkoutSession> all,
   Period p,
@@ -120,81 +114,75 @@ PeriodStats computePeriod(
   final today = _day(now ?? DateTime.now());
   late DateTime start, end;
   late String title;
-  final labels = <String>[];
-  final bucketStarts = <DateTime>[];
+  late List<String> labels;
+  late int bucketCount;
+  var todayIdx = -1;
 
   switch (p) {
     case Period.week:
       final monday = today.subtract(Duration(days: today.weekday - 1));
       start = DateTime(monday.year, monday.month, monday.day + 7 * offset);
       end = DateTime(start.year, start.month, start.day + 7);
-      for (var i = 0; i < 7; i++) {
-        bucketStarts.add(DateTime(start.year, start.month, start.day + i));
-        labels.add(dayShort[i]);
-      }
+      bucketCount = 7;
+      labels = dayShort;
       final last = DateTime(end.year, end.month, end.day - 1);
       title = offset == 0
           ? tx('Bu hafta', 'This week')
           : offset == -1
-          ? tx('Geçen hafta', 'Last week')
+          ? tx('Poprzedni tydzień', 'Last week')
           : '${start.day} ${monthShort[start.month - 1]} – ${last.day} ${monthShort[last.month - 1]}'
                 '${last.year != today.year ? ' ${last.year}' : ''}';
+      if (!today.isBefore(start) && today.isBefore(end)) {
+        todayIdx = today.difference(start).inDays;
+      }
     case Period.month:
       start = DateTime(today.year, today.month + offset, 1);
       end = DateTime(start.year, start.month + 1, 1);
-      final days = end.difference(start).inDays;
-      for (var i = 0; i < days; i++) {
-        bucketStarts.add(DateTime(start.year, start.month, i + 1));
-        labels.add('${i + 1}');
-      }
+      bucketCount = end.difference(start).inDays;
+      labels = [for (var i = 1; i <= bucketCount; i++) '$i'];
       title = offset == 0
           ? tx('Bu ay', 'This month')
           : '${monthLong[start.month - 1]}${start.year != today.year ? ' ${start.year}' : ''}';
+      if (!today.isBefore(start) && today.isBefore(end)) {
+        todayIdx = today.day - 1;
+      }
     case Period.year:
       start = DateTime(today.year + offset, 1, 1);
       end = DateTime(start.year + 1, 1, 1);
-      for (var i = 0; i < 12; i++) {
-        bucketStarts.add(DateTime(start.year, i + 1, 1));
-        labels.add(monthShort[i]);
-      }
+      bucketCount = 12;
+      labels = monthShort;
       title = offset == 0 ? tx('Bu yıl', 'This year') : '${start.year}';
+      if (!today.isBefore(start) && today.isBefore(end)) {
+        todayIdx = today.month - 1;
+      }
     case Period.all:
-      final firstYear = all.isEmpty
-          ? today.year
-          : all.map((s) => s.start.year).reduce((a, b) => a < b ? a : b);
+      var firstYear = today.year;
+      for (final s in all) {
+        if (s.start.year < firstYear) firstYear = s.start.year;
+      }
       start = DateTime(firstYear, 1, 1);
       end = DateTime(today.year + 1, 1, 1);
-      for (var y = firstYear; y <= today.year; y++) {
-        bucketStarts.add(DateTime(y, 1, 1));
-        labels.add('$y');
-      }
+      bucketCount = today.year - firstYear + 1;
+      labels = [for (var y = firstYear; y <= today.year; y++) '$y'];
       title = tx('Tüm zamanlar', 'All time');
+      todayIdx = bucketCount - 1;
   }
 
-  final inRange =
-      all
-          .where((s) => !s.start.isBefore(start) && s.start.isBefore(end))
-          .toList()
-        ..sort((a, b) => b.start.compareTo(a.start));
-  final buckets = List.generate(bucketStarts.length, (_) => <WorkoutSession>[]);
+  final inRange = all
+      .where((s) => !s.start.isBefore(start) && s.start.isBefore(end))
+      .toList(growable: false)
+    ..sort((a, b) => b.start.compareTo(a.start));
+
+  final buckets = List.generate(bucketCount, (_) => <WorkoutSession>[]);
   for (final s in inRange) {
-    var idx = bucketStarts.length - 1;
-    for (var i = 0; i < bucketStarts.length - 1; i++) {
-      if (s.start.isBefore(bucketStarts[i + 1])) {
-        idx = i;
-        break;
-      }
-    }
-    buckets[idx].add(s);
-  }
-
-  var todayIdx = -1;
-  if (!today.isBefore(start) && today.isBefore(end)) {
-    for (var i = bucketStarts.length - 1; i >= 0; i--) {
-      if (!today.isBefore(bucketStarts[i])) {
-        todayIdx = i;
-        break;
-      }
+    final idx = switch (p) {
+      Period.week => s.start.difference(start).inDays,
+      Period.month => s.start.day - 1,
+      Period.year => s.start.month - 1,
+      Period.all => s.start.year - start.year,
+    };
+    if (idx >= 0 && idx < bucketCount) {
+      buckets[idx].add(s);
     }
   }
 
