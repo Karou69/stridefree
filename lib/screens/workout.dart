@@ -607,4 +607,107 @@ class _Controls extends StatelessWidget {
   static const _speedPresets = [3.0, 5.0, 6.5, 8.0, 10.0, 12.0];
   static const _inclinePresets = [0.0, 3.0, 6.0, 9.0, 12.0];
 
-  @ov
+  @override
+  Widget build(BuildContext context) {
+    final wc = context.read<WorkoutController>();
+    final hasProgram = context.select<WorkoutController, bool>(
+      (w) => w.program != null,
+    );
+    final targetSpeed = context.select<WorkoutController, double>(
+      (w) => w.targetSpeed,
+    );
+    final targetIncline = context.select<WorkoutController, double>(
+      (w) => w.targetIncline,
+    );
+    final supportsIncline = context.select<DeviceManager, bool>(
+      (d) => d.treadmill?.supportsIncline ?? false,
+    );
+    final manualEnabled = context.select<SettingsStore, bool>(
+      (s) => s.manualInclineEnabled,
+    );
+    final manualActive = context.select<SettingsStore, bool>(
+      (s) => s.manualInclineActive,
+    );
+    final manualPct = context.select<SettingsStore, double>(
+      (s) => s.manualInclinePct,
+    );
+    final isLandscape =
+        MediaQuery.orientationOf(context) == Orientation.landscape;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        AdjustControl(
+          label: tx('Prędkość (km/h)', 'Speed (km/h)'),
+          value: targetSpeed.toStringAsFixed(1),
+          onMinus: () => wc.nudgeSpeed(-1),
+          onPlus: () => wc.nudgeSpeed(1),
+        ),
+        if (!(isLandscape && hasProgram)) ...[
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            alignment: WrapAlignment.center,
+            children: [
+              for (final sp in _speedPresets)
+                ActionChip(
+                  label: Text(sp.toStringAsFixed(sp % 1 == 0 ? 0 : 1)),
+                  onPressed: () => wc.setSpeed(sp),
+                ),
+            ],
+          ),
+        ],
+        if (manualEnabled) ...[
+          SizedBox(height: isLandscape ? 8 : 12),
+          Card(
+            margin: EdgeInsets.zero,
+            child: SwitchListTile(
+              dense: isLandscape,
+              secondary: const Icon(Icons.terrain),
+              title: Text(
+                tx(
+                  'Podkładki podwyższające (${manualPct.toStringAsFixed(1)}%)',
+                  'Incline risers fitted (${manualPct.toStringAsFixed(1)}%)',
+                ),
+              ),
+              subtitle: isLandscape
+                  ? null
+                  : Text(
+                      tx(
+                        'Kalorie i wznios są obliczane dla tego nachylenia',
+                        'Calories and elevation are calculated for this incline',
+                      ),
+                    ),
+              value: manualActive,
+              onChanged: (v) =>
+                  context.read<SettingsStore>().setManualIncline(active: v),
+            ),
+          ),
+        ] else if (supportsIncline) ...[
+          const SizedBox(height: 12),
+          AdjustControl(
+            label: tx('Nachylenie (%)', 'Incline (%)'),
+            value: targetIncline.toStringAsFixed(0),
+            onMinus: () => wc.nudgeIncline(-1),
+            onPlus: () => wc.nudgeIncline(1),
+          ),
+          if (!(isLandscape && hasProgram)) ...[
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 6,
+              alignment: WrapAlignment.center,
+              children: [
+                for (final inc in _inclinePresets)
+                  ActionChip(
+                    label: Text('${inc.toStringAsFixed(0)}%'),
+                    onPressed: () => wc.setIncline(inc),
+                  ),
+              ],
+            ),
+          ],
+        ],
+      ],
+    );
+  }
+}
