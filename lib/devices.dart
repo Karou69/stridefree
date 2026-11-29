@@ -1,4 +1,4 @@
-// Bluetooth cihaz katmanı: FTMS koşu bandı, nabız bandı ve demo (simülasyon) bandı.
+// Warstwa urządzeń Bluetooth: bieżnia FTMS, czujnik tętna oraz bieżnia demo.
 import 'dart:async';
 import 'dart:math';
 
@@ -153,7 +153,7 @@ Future<Treadmill> connectAnyTreadmill(
   } catch (_) {}
   throw Exception(
     tx(
-      'Bu cihazda desteklenen bir koşu bandı protokolü bulunamadı (FTMS veya FitShow).',
+      'Nie znaleziono obsługiwanego protokołu bieżni w tym urządzeniu (FTMS ani FitShow).',
       'No supported treadmill protocol found on this device (FTMS or FitShow).',
     ),
   );
@@ -178,6 +178,7 @@ class FtmsTreadmill extends Treadmill {
 
   @override
   Stream<TreadmillData> get data => _data.stream;
+
   @override
   Stream<bool> get connection => _conn.stream;
 
@@ -224,6 +225,7 @@ class FtmsTreadmill extends Treadmill {
         }
       } catch (_) {}
     }
+
     final ir = find(inclineRangeChar);
     supportsIncline = ir != null;
     if (ir != null) {
@@ -253,7 +255,7 @@ class FtmsTreadmill extends Treadmill {
       try {
         await cp.write(bytes, withoutResponse: false);
       } catch (e) {
-        debugPrint('FTMS yazma hatası: $e');
+        debugPrint('FTMS write error: $e');
       }
     });
     return _writeLock;
@@ -298,8 +300,9 @@ class FtmsTreadmill extends Treadmill {
     if (!_data.isClosed) await _data.close();
   }
 }
+
 // ---------------------------------------------------------------------------
-// Demo bandı – cihaz olmadan uygulamayı denemek için
+// Bieżnia Demo – do testowania aplikacji bez sprzętu
 // ---------------------------------------------------------------------------
 
 class SimulatedTreadmill extends Treadmill {
@@ -316,7 +319,7 @@ class SimulatedTreadmill extends Treadmill {
   }
 
   @override
-  String get name => tx('Demo Koşu Bandı', 'Demo Treadmill');
+  String get name => tx('Bieżnia Demo', 'Demo Treadmill');
   @override
   bool get isDemo => true;
   @override
@@ -379,7 +382,7 @@ class SimulatedTreadmill extends Treadmill {
 }
 
 // ---------------------------------------------------------------------------
-// Nabız bandı (standart Heart Rate Service 0x180D)
+// Czujnik tętna (standard Heart Rate Service 0x180D)
 // ---------------------------------------------------------------------------
 
 class HeartRateMonitor {
@@ -391,7 +394,7 @@ class HeartRateMonitor {
 
   String get name => device.platformName.isNotEmpty
       ? device.platformName
-      : tx('Nabız bandı', 'Heart-rate strap');
+      : tx('Czujnik tętna', 'Heart-rate strap');
   Stream<int> get heartRate => _hr.stream;
 
   static Future<HeartRateMonitor> connect(BluetoothDevice device) async {
@@ -412,7 +415,7 @@ class HeartRateMonitor {
       if (c == null) {
         throw Exception(
           tx(
-            'Bu cihazda nabız servisi bulunamadı.',
+            'Nie znaleziono usługi pomiaru tętna w tym urządzeniu.',
             'No heart-rate service found on this device.',
           ),
         );
