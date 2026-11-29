@@ -169,6 +169,8 @@ class FtmsTreadmill extends Treadmill {
   Future<void> _writeLock = Future.value();
   List<int>? _lastCommand;
   bool _retryingControl = false;
+  bool _paused = false;
+  bool _resumingFromPause = false;
   bool _disposed = false;
 
   FtmsTreadmill._(this.device);
@@ -256,10 +258,24 @@ class FtmsTreadmill extends Treadmill {
     final res = v[2];
     if (res == 0x01) {
       _retryingControl = false;
+      if (op == 0x07) _resumingFromPause = false;
       return;
     }
-    debugPrint('FTMS CP response op=0x${op.toRadixString(16)} res=0x${res.toRadixString(16)}');
-    // 0x05 = Control Not Permitted -> spróbuj ponownie przejąć kontrolę i powtórzyć komendę
+    debugPrint(
+      'FTMS CP response op=0x${op.toRadixString(16)} res=0x${res.toRadixString(16)}',
+    );
+    if (op == 0x07 && _resumingFromPause) {
+      _resumingFromPause = false;
+      unawaited(
+        _write([0x08, 0x01]).then((_) async {
+          await Future.delayed(const Duration(milliseconds: 350));
+          if (_disposed) return;
+          await _write([0x00]);
+          await _write([0x07]);
+        }),
+      );
+      return;
+    }
     if (res == 0x05 && op != 0x00 && !_retryingControl) {
       _retryingControl = true;
       final retryCmd = _lastCommand;
@@ -292,11 +308,29 @@ class FtmsTreadmill extends Treadmill {
   }
 
   @override
-  Future<void> start() => _write([0x07]);
+  Future<void> start() async {
+    final wasPaused = _paused;
+    _paused = false;
+    _resumingFromPause = wasPaused;
+    if (wasPaused) {
+      await _write([0x00]);
+    }
+    await _write([0x07]);
+  }
+
   @override
-  Future<void> pause() => _write([0x08, 0x02]);
+  Future<void> pause() {
+    _paused = true;
+    _resumingFromPause = false;
+    return _write([0x08, 0x02]);
+  }
+
   @override
-  Future<void> stop() => _write([0x08, 0x01]);
+  Future<void> stop() {
+    _paused = false;
+    _resumingFromPause = false;
+    return _write([0x08, 0x01]);
+  }
 
   @override
   Future<void> setSpeed(double kmh) {
