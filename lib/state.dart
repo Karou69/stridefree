@@ -1,6 +1,7 @@
 // Stan aplikacji: ustawienia, programy, historia, urządzenia i aktywny trening.
 import 'dart:async';
 import 'dart:convert';
+import 'dart:isolate';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -15,6 +16,9 @@ import 'l10n.dart';
 import 'models.dart';
 
 late SharedPreferences prefs;
+
+String _encodeHistoryJson(List<WorkoutSession> list) =>
+    jsonEncode(list.map((s) => s.toJson()).toList());
 
 // ---------------------------------------------------------------------------
 class SettingsStore extends ChangeNotifier {
@@ -168,13 +172,15 @@ class ProgramStore extends ChangeNotifier {
   }
 
   int importMany(Iterable<WorkoutProgram> incoming) {
+    final existingIds = {for (final p in custom) p.id};
     var added = 0;
     for (final p in incoming) {
-      if (custom.any((e) => e.id == p.id)) continue;
-      custom.add(p);
-      added++;
+      if (existingIds.add(p.id)) {
+        custom.add(p);
+        added++;
+      }
     }
-    _save();
+    if (added > 0) _save();
     return added;
   }
 }
@@ -182,6 +188,18 @@ class ProgramStore extends ChangeNotifier {
 // ---------------------------------------------------------------------------
 class HistoryStore extends ChangeNotifier {
   final List<WorkoutSession> sessions = [];
+
+  bool _aggDirty = true;
+  double _totalKm = 0;
+  double _totalKcal = 0;
+  int _totalSec = 0;
+  int _streakDays = 0;
+  WorkoutSession? _longestRun;
+  List<double>? _weekKmCache;
+  DateTime? _weekMondayCache;
+
+  bool _persisting = false;
+  bool _saveQueued = false;
 
   HistoryStore() {
     final raw = prefs.getString('history');
@@ -195,16 +213,44 @@ class HistoryStore extends ChangeNotifier {
     }
   }
 
+  void _invalidate() {
+    _aggDirty = true;
+    _weekKmCache = null;
+  }
+
   void _save() {
-    prefs.setString(
-      'history',
-      jsonEncode(sessions.map((s) => s.toJson()).toList()),
-    );
+    _invalidate();
     notifyListeners();
+    unawaited(_persist());
+  }
+
+  Future<void> _persist() async {
+    if (_persisting) {
+      _saveQueued = true;
+      return;
+    }
+    _persisting = true;
+    try {
+      do {
+        _saveQueued = false;
+        final snapshot = List<WorkoutSession>.of(sessions);
+        final encoded = (!kIsWeb && snapshot.length >= 20)
+            ? await Isolate.run(() => _encodeHistoryJson(snapshot))
+            : _encodeHistoryJson(snapshot);
+        await prefs.setString('history', encoded);
+      } while (_saveQueued);
+    } finally {
+      _persisting = false;
+    }
   }
 
   void add(WorkoutSession s) {
-    sessions.insert(0, s);
+    if (sessions.isEmpty || !s.start.isBefore(sessions.first.start)) {
+      sessions.insert(0, s);
+    } else {
+      final idx = sessions.indexWhere((e) => !e.start.isAfter(s.start));
+      sessions.insert(idx == -1 ? sessions.length : idx, s);
+    }
     _save();
   }
 
@@ -213,21 +259,81 @@ class HistoryStore extends ChangeNotifier {
     _save();
   }
 
+  static int _dayBucket(DateTime t) =>
+      DateTime.utc(t.year, t.month, t.day).millisecondsSinceEpoch ~/ 86400000;
+
   int importMany(Iterable<WorkoutSession> incoming) {
+    // Indeksowanie po dniu pozwala sprawdzać duplikaty w czasie O(1)
+    final byDay = <int, List<WorkoutSession>>{};
+    for (final s in sessions) {
+      (byDay[_dayBucket(s.start)] ??= []).add(s);
+    }
+
     var added = 0;
     for (final s in incoming) {
-      final dup = sessions.any(
-        (e) =>
-            e.start.difference(s.start).inSeconds.abs() < 120 &&
-            (e.durationSec - s.durationSec).abs() < 120,
-      );
+      final b = _dayBucket(s.start);
+      var dup = false;
+      for (var d = b - 1; d <= b + 1 && !dup; d++) {
+        final list = byDay[d];
+        if (list == null) continue;
+        for (final e in list) {
+          if (e.start.difference(s.start).inSeconds.abs() < 120 &&
+              (e.durationSec - s.durationSec).abs() < 120) {
+            dup = true;
+            break;
+          }
+        }
+      }
       if (dup) continue;
       sessions.add(s);
+      (byDay[b] ??= []).add(s);
       added++;
     }
-    sessions.sort((a, b) => b.start.compareTo(a.start));
-    _save();
+    if (added > 0) {
+      sessions.sort((a, b) => b.start.compareTo(a.start));
+      _save();
+    }
     return added;
+  }
+
+  void _ensureAggregates() {
+    if (!_aggDirty) return;
+    _aggDirty = false;
+    var km = 0.0;
+    var kcal = 0.0;
+    var sec = 0;
+    WorkoutSession? best;
+    final activeDays = <int>{};
+
+    for (final s in sessions) {
+      km += s.distanceKm;
+      kcal += s.kcal;
+      sec += s.durationSec;
+      if (best == null || s.distanceKm > best.distanceKm) best = s;
+      activeDays.add((s.start.year << 9) | (s.start.month << 5) | s.start.day);
+    }
+
+    _totalKm = km;
+    _totalKcal = kcal;
+    _totalSec = sec;
+    _longestRun = best;
+
+    if (activeDays.isEmpty) {
+      _streakDays = 0;
+    } else {
+      var day = DateTime.now();
+      day = DateTime(day.year, day.month, day.day);
+      int key(DateTime d) => (d.year << 9) | (d.month << 5) | d.day;
+      if (!activeDays.contains(key(day))) {
+        day = day.subtract(const Duration(days: 1));
+      }
+      var streak = 0;
+      while (activeDays.contains(key(day))) {
+        streak++;
+        day = day.subtract(const Duration(days: 1));
+      }
+      _streakDays = streak;
+    }
   }
 
   List<double> thisWeekKm() {
@@ -237,39 +343,45 @@ class HistoryStore extends ChangeNotifier {
       now.month,
       now.day,
     ).subtract(Duration(days: now.weekday - 1));
+    if (_weekKmCache != null && _weekMondayCache == monday) {
+      return _weekKmCache!;
+    }
     final end = DateTime(monday.year, monday.month, monday.day + 7);
     final out = List<double>.filled(7, 0);
     for (final s in sessions) {
-      if (!s.start.isBefore(monday) && s.start.isBefore(end)) {
+      if (s.start.isBefore(monday)) break; // sessions posortowane malejąco
+      if (s.start.isBefore(end)) {
         out[s.start.weekday - 1] += s.distanceKm;
       }
     }
-    return out;
+    _weekMondayCache = monday;
+    return _weekKmCache = out;
   }
 
-  double get totalKm => sessions.fold(0.0, (a, s) => a + s.distanceKm);
-  double get totalKcal => sessions.fold(0.0, (a, s) => a + s.kcal);
-  int get totalSec => sessions.fold(0, (a, s) => a + s.durationSec);
+  double get totalKm {
+    _ensureAggregates();
+    return _totalKm;
+  }
+
+  double get totalKcal {
+    _ensureAggregates();
+    return _totalKcal;
+  }
+
+  int get totalSec {
+    _ensureAggregates();
+    return _totalSec;
+  }
 
   int get streakDays {
-    if (sessions.isEmpty) return 0;
-    final days = sessions
-        .map((s) => DateTime(s.start.year, s.start.month, s.start.day))
-        .toSet();
-    var day = DateTime.now();
-    day = DateTime(day.year, day.month, day.day);
-    if (!days.contains(day)) day = day.subtract(const Duration(days: 1));
-    var n = 0;
-    while (days.contains(day)) {
-      n++;
-      day = day.subtract(const Duration(days: 1));
-    }
-    return n;
+    _ensureAggregates();
+    return _streakDays;
   }
 
-  WorkoutSession? get longestRun => sessions.isEmpty
-      ? null
-      : sessions.reduce((a, b) => a.distanceKm >= b.distanceKm ? a : b);
+  WorkoutSession? get longestRun {
+    _ensureAggregates();
+    return _longestRun;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -284,6 +396,7 @@ class DeviceManager extends ChangeNotifier {
   bool keepAlive = false;
   bool reconnecting = false;
   Future<Treadmill> Function()? _lastMake;
+  BluetoothDevice? _lastDevice;
 
   final _dataCtrl = StreamController<TreadmillData>.broadcast();
   Stream<TreadmillData> get data => _dataCtrl.stream;
@@ -303,9 +416,13 @@ class DeviceManager extends ChangeNotifier {
       fitshowMiles: s.fitshowMiles,
       preferFitShow: s.preferFitShow,
     ),
+    device: d,
   );
 
-  Future<bool> _attach(Future<Treadmill> Function() make) async {
+  Future<bool> _attach(
+    Future<Treadmill> Function() make, {
+    BluetoothDevice? device,
+  }) async {
     busy = true;
     error = null;
     notifyListeners();
@@ -315,10 +432,12 @@ class DeviceManager extends ChangeNotifier {
       final t = await make();
       treadmill = t;
       _lastMake = t.isDemo ? null : make;
+      _lastDevice = t.isDemo ? null : device;
       _dataSub = t.data.listen((d) {
+        final changed = !d.sameValuesAs(last);
         last = d;
         if (!_dataCtrl.isClosed) _dataCtrl.add(d);
-        notifyListeners();
+        if (changed) notifyListeners();
       });
       _connSub = t.connection.listen((connected) {
         if (!connected && treadmill == t) {
@@ -352,10 +471,20 @@ class DeviceManager extends ChangeNotifier {
     );
     notifyListeners();
     final make = _lastMake!;
+    final dev = _lastDevice;
     for (var i = 0; i < 24 && keepAlive && treadmill == null; i++) {
       await Future.delayed(const Duration(seconds: 5));
       if (!keepAlive || treadmill != null) break;
-      if (await _attach(make)) break;
+      // Co drugą nieudaną próbę odświeżamy skanowanie BLE (pomaga z cache GATT na Androidzie)
+      if (i >= 2 && i.isEven && dev != null && !FlutterBluePlus.isScanningNow) {
+        try {
+          await FlutterBluePlus.startScan(timeout: const Duration(seconds: 3));
+          await Future.delayed(const Duration(seconds: 3));
+          if (FlutterBluePlus.isScanningNow) await FlutterBluePlus.stopScan();
+        } catch (_) {}
+      }
+      if (!keepAlive || treadmill != null) break;
+      if (await _attach(make, device: dev)) break;
     }
     reconnecting = false;
     error = treadmill == null
@@ -390,8 +519,11 @@ class DeviceManager extends ChangeNotifier {
       final m = await HeartRateMonitor.connect(d);
       hrm = m;
       _hrSub = m.heartRate.listen((v) {
-        strapHr = v > 0 ? v : null;
-        notifyListeners();
+        final next = v > 0 ? v : null;
+        if (next != strapHr) {
+          strapHr = next;
+          notifyListeners();
+        }
       });
     } catch (e) {
       error = e.toString().replaceFirst('Exception: ', '');
@@ -441,6 +573,7 @@ class WorkoutController extends ChangeNotifier {
   int countdown = 0;
   WorkoutProgram? program;
   Goal goal = Goal.none;
+  List<int> _segmentEnds = const [];
 
   int elapsed = 0;
   double distanceM = 0;
@@ -506,16 +639,14 @@ class WorkoutController extends ChangeNotifier {
       : null;
 
   int get segmentRemaining {
-    if (program == null || segmentIndex < 0) return 0;
-    var end = 0;
-    for (var i = 0; i <= segmentIndex; i++) {
-      end += program!.segments[i].durationSec;
-    }
-    return end - elapsed;
+    if (segmentIndex < 0 || segmentIndex >= _segmentEnds.length) return 0;
+    return _segmentEnds[segmentIndex] - elapsed;
   }
 
   double? get progress {
-    if (program != null) return (elapsed / program!.totalSec).clamp(0, 1);
+    if (program != null && _segmentEnds.isNotEmpty) {
+      return (elapsed / _segmentEnds.last).clamp(0, 1);
+    }
     return switch (goal.type) {
       GoalType.none => null,
       GoalType.time => (elapsed / (goal.value * 60)).clamp(0, 1),
@@ -534,6 +665,14 @@ class WorkoutController extends ChangeNotifier {
     if (dev.treadmill == null || active) return;
     this.program = program;
     this.goal = goal;
+    if (program != null) {
+      var acc = 0;
+      _segmentEnds = [
+        for (final s in program.segments) acc += s.durationSec,
+      ];
+    } else {
+      _segmentEnds = const [];
+    }
     _reset();
     WakelockPlus.enable().catchError((_) {});
     state = RunState.countdown;
@@ -714,15 +853,218 @@ class WorkoutController extends ChangeNotifier {
       );
     }
 
-    if (program != null) {
-      var acc = 0, idx = program!.segments.length;
-      for (var i = 0; i < program!.segments.length; i++) {
-        acc += program!.segments[i].durationSec;
-        if (elapsed < acc) {
-          idx = i;
-          break;
-        }
+    if (_segmentEnds.isNotEmpty) {
+      var idx = segmentIndex < 0 ? 0 : segmentIndex;
+      while (idx < _segmentEnds.length && elapsed >= _segmentEnds[idx]) {
+        idx++;
       }
-      if (idx >= program!.segments.length) {
+      if (idx >= _segmentEnds.length) {
         finish();
-  
+        return;
+      }
+      if (idx != segmentIndex) _applySegment(idx);
+    } else {
+      final done = switch (goal.type) {
+        GoalType.none => false,
+        GoalType.time => elapsed >= goal.value * 60,
+        GoalType.distance => distanceM >= goal.value * 1000,
+        GoalType.calories => kcal >= goal.value,
+      };
+      if (done) {
+        finish();
+        return;
+      }
+    }
+    notifyListeners();
+  }
+
+  void _pauseClock() {
+    if (_runningSince != null) {
+      _accumSec +=
+          DateTime.now().difference(_runningSince!).inMilliseconds / 1000;
+      _runningSince = null;
+    }
+    elapsed = _accumSec.floor();
+  }
+
+  void _resumeClock() {
+    _runningSince = DateTime.now();
+    _lastTick = _runningSince;
+  }
+
+  void _creditGap(double sec) {
+    _pendingGap = 0;
+    if (sec <= 0 || _lastV < 0.5) return;
+    if (!_usingDeviceDist) {
+      distanceM += _lastV / 3.6 * sec;
+      elevationM += _lastV / 3.6 * sec * (_lastInc / 100);
+    }
+    kcal += _kcalPerSec(_lastV, _lastInc) * sec;
+    if (!_usingDeviceSteps) {
+      steps += _lastV / 3.6 * sec / strideLengthM(settings.heightCm, _lastV);
+    }
+  }
+
+  double _kcalPerSec(double kmh, double inclinePct) {
+    if (kmh < 0.5) return 0;
+    final v = kmh * 1000 / 60;
+    final g = inclinePct / 100;
+    final vo2 = kmh < 8
+        ? 0.1 * v + 1.8 * v * g + 3.5
+        : 0.2 * v + 0.9 * v * g + 3.5;
+    return vo2 * settings.weightKg / 1000 * 5 / 60;
+  }
+
+  Future<void> setSpeed(double kmh) async {
+    final t = dev.treadmill;
+    final minS = t?.minSpeed ?? 1.0;
+    final limit = settings.speedLimit;
+    final rawMax = t == null ? limit : (t.maxSpeed < limit ? t.maxSpeed : limit);
+    final maxS = rawMax < minS ? minS : rawMax;
+    targetSpeed = double.parse(kmh.clamp(minS, maxS).toStringAsFixed(1));
+    await t?.setSpeed(targetSpeed);
+    notifyListeners();
+  }
+
+  Future<void> nudgeSpeed(int dir) =>
+      setSpeed(targetSpeed + dir * settings.speedStep);
+
+  Future<void> setIncline(double pct) async {
+    final t = dev.treadmill;
+    if (settings.manualInclineEnabled || t == null || !t.supportsIncline) return;
+    final minI = t.minIncline;
+    final maxI = t.maxIncline < minI ? minI : t.maxIncline;
+    targetIncline = pct.clamp(minI, maxI);
+    await t.setIncline(targetIncline);
+    notifyListeners();
+  }
+
+  Future<void> nudgeIncline(int dir) => setIncline(targetIncline + dir * 1.0);
+
+  Future<bool> togglePause() async {
+    if (state == RunState.running) {
+      _pauseClock();
+      state = RunState.paused;
+      pausedByDisconnect = false;
+      _autosave();
+      await dev.treadmill?.pause();
+      WorkoutBackground.update(
+        title,
+        '${tx('Wstrzymano', 'Paused')} · ${fmtDuration(elapsed)}',
+      );
+      notifyListeners();
+      return true;
+    }
+    if (state == RunState.paused) {
+      final t = dev.treadmill;
+      if (t == null) return false;
+      pausedByDisconnect = false;
+      _pendingGap = 0;
+      _lastDataAt = DateTime.now();
+      _lastDeviceElapsed = null;
+      _resumeClock();
+      state = RunState.running;
+      await t.start();
+      if (targetSpeed > 0) await t.setSpeed(targetSpeed);
+      if (!settings.manualInclineEnabled && t.supportsIncline) {
+        await t.setIncline(targetIncline);
+      }
+      notifyListeners();
+      return true;
+    }
+    return false;
+  }
+
+  void _applySegment(int i) {
+    final p = program;
+    if (p == null || i < 0 || i >= p.segments.length) return;
+    segmentIndex = i;
+    final seg = p.segments[i];
+    HapticFeedback.mediumImpact();
+    unawaited(setSpeed(seg.speed));
+    unawaited(setIncline(seg.incline));
+  }
+
+  WorkoutSession _snapshot({bool copyLists = false}) => WorkoutSession(
+        id: 'w_${(_startTime ?? DateTime.now()).millisecondsSinceEpoch}',
+        start: _startTime ?? DateTime.now(),
+        title: title,
+        durationSec: elapsed,
+        distanceKm: distanceM / 1000,
+        kcal: kcal,
+        maxSpeed: maxSpeed,
+        avgHr: _hrWeight > 0 ? (_hrSum / _hrWeight).round() : null,
+        maxHr: _maxHr > 0 ? _maxHr : null,
+        elevationM: elevationM,
+        steps: steps > 0 ? steps.round() : null,
+        stepsEstimated: stepsEstimated,
+        speedSamples: copyLists ? List<double>.from(speedSamples) : speedSamples,
+        hrSamples: copyLists ? List<int>.from(hrSamples) : hrSamples,
+      );
+
+  void _autosave() {
+    if (state != RunState.running && state != RunState.paused) return;
+    if (elapsed < 20) return;
+    prefs.setString(_kActiveWorkout, jsonEncode(_snapshot().toJson()));
+  }
+
+  void _clearAutosave() => prefs.remove(_kActiveWorkout);
+
+  WorkoutSession? finish() {
+    if (state == RunState.idle) return null;
+    final wasCountdown = state == RunState.countdown;
+    if (state == RunState.running) _pauseClock();
+    _timer?.cancel();
+    _dataSub?.cancel();
+    dev.keepAlive = false;
+    if (!wasCountdown) {
+      dev.treadmill?.stop();
+    }
+    WakelockPlus.disable().catchError((_) {});
+    WorkoutBackground.stop();
+    WorkoutSession? s;
+    if (elapsed >= 20) {
+      s = _snapshot(copyLists: true);
+      history.add(s);
+    }
+    _clearAutosave();
+    lastFinished = s;
+    state = RunState.idle;
+    targetSpeed = 0;
+    targetIncline = 0;
+    pausedByDisconnect = false;
+    notifyListeners();
+    return s;
+  }
+
+  WorkoutSession? lastFinished;
+
+  WorkoutSession? get recoverable {
+    if (active) return null;
+    final raw = prefs.getString(_kActiveWorkout);
+    if (raw == null) return null;
+    try {
+      final s = WorkoutSession.fromJson(
+        Map<String, dynamic>.from(jsonDecode(raw) as Map),
+      );
+      return s.durationSec >= 20 ? s : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  void resolveRecovery({required bool save}) {
+    final s = recoverable;
+    if (save && s != null) history.importMany([s]);
+    _clearAutosave();
+    notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _lifecycle.dispose();
+    _timer?.cancel();
+    _dataSub?.cancel();
+    super.dispose();
+  }
+}
