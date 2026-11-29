@@ -553,6 +553,14 @@ class SessionDetailScreen extends StatelessWidget {
                     unit: 'm',
                     icon: Icons.landscape,
                   ),
+                  MetricTile(
+                    label: isEn ? 'Avg incline' : 'Śr. nachylenie',
+                    value: s.distanceKm >= 0.01
+                        ? (s.elevationM / (s.distanceKm * 10)).toStringAsFixed(1)
+                        : '0.0',
+                    unit: '%',
+                    icon: Icons.terrain,
+                  ),
                 ],
               ),
               const SizedBox(height: 20),
