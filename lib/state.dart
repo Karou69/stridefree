@@ -605,11 +605,12 @@ class WorkoutController extends ChangeNotifier {
   double _hrSum = 0, _hrWeight = 0;
   int _maxHr = 0;
 
-  // Płynne przyspieszanie i naturalne wahania prędkości
   double _commandedSpeed = 0;
   double _lastSentSpeed = -1;
   double _variationOffset = 0;
   int _nextVariationIn = 10;
+  bool _waitingResumeRamp = false;
+  DateTime? _resumeWaitUntil;
 
   bool pausedByDisconnect = false;
 
@@ -727,6 +728,8 @@ class WorkoutController extends ChangeNotifier {
     _lastSentSpeed = -1;
     _variationOffset = 0;
     _nextVariationIn = 10;
+    _waitingResumeRamp = false;
+    _resumeWaitUntil = null;
     segmentIndex = -1;
     speedSamples.clear();
     hrSamples.clear();
@@ -913,7 +916,24 @@ class WorkoutController extends ChangeNotifier {
       }
     }
 
-    _stepSpeed(dt > 0 ? dt : 1.0);
+    if (_waitingResumeRamp) {
+      final timedOut =
+          _resumeWaitUntil != null && now.isAfter(_resumeWaitUntil!);
+      if (v >= 0.3 || timedOut) {
+        _waitingResumeRamp = false;
+        _resumeWaitUntil = null;
+        final minS = dev.treadmill?.minSpeed ?? 1.0;
+        _commandedSpeed = v >= 0.3 ? v : minS;
+        _lastSentSpeed = -1;
+        if (!settings.manualInclineEnabled &&
+            (dev.treadmill?.supportsIncline ?? false)) {
+          unawaited(dev.treadmill!.setIncline(targetIncline));
+        }
+        _stepSpeed(dt > 0 ? dt : 1.0);
+      }
+    } else {
+      _stepSpeed(dt > 0 ? dt : 1.0);
+    }
     notifyListeners();
   }
 
@@ -1015,7 +1035,7 @@ class WorkoutController extends ChangeNotifier {
     final t = dev.treadmill;
     final (minS, maxS) = _speedBounds(t);
     targetSpeed = double.parse(kmh.clamp(minS, maxS).toStringAsFixed(1));
-    if (!settings.smoothSpeedRamp) {
+    if (!settings.smoothSpeedRamp && !_waitingResumeRamp) {
       _commandedSpeed = targetSpeed;
       _lastSentSpeed = targetSpeed;
       await t?.setSpeed(targetSpeed);
@@ -1034,7 +1054,9 @@ class WorkoutController extends ChangeNotifier {
     final minI = t.minIncline;
     final maxI = t.maxIncline < minI ? minI : t.maxIncline;
     targetIncline = pct.clamp(minI, maxI);
-    await t.setIncline(targetIncline);
+    if (!_waitingResumeRamp) {
+      await t.setIncline(targetIncline);
+    }
     notifyListeners();
   }
 
@@ -1042,6 +1064,8 @@ class WorkoutController extends ChangeNotifier {
 
   Future<bool> togglePause() async {
     if (state == RunState.running) {
+      _waitingResumeRamp = false;
+      _resumeWaitUntil = null;
       _pauseClock();
       state = RunState.paused;
       pausedByDisconnect = false;
@@ -1063,18 +1087,12 @@ class WorkoutController extends ChangeNotifier {
       _lastDeviceElapsed = null;
       _resumeClock();
       state = RunState.running;
+      _waitingResumeRamp = true;
+      _resumeWaitUntil = DateTime.now().add(const Duration(milliseconds: 3500));
+      _commandedSpeed = t.minSpeed;
+      _lastSentSpeed = -1;
+      _variationOffset = 0;
       await t.start();
-      if (settings.smoothSpeedRamp) {
-        _commandedSpeed = t.minSpeed;
-        _lastSentSpeed = -1;
-        _variationOffset = 0;
-        _stepSpeed(1.0);
-      } else if (targetSpeed > 0) {
-        await t.setSpeed(targetSpeed);
-      }
-      if (!settings.manualInclineEnabled && t.supportsIncline) {
-        await t.setIncline(targetIncline);
-      }
       notifyListeners();
       return true;
     }
@@ -1138,6 +1156,8 @@ class WorkoutController extends ChangeNotifier {
     _commandedSpeed = 0;
     _lastSentSpeed = -1;
     _variationOffset = 0;
+    _waitingResumeRamp = false;
+    _resumeWaitUntil = null;
     pausedByDisconnect = false;
     notifyListeners();
     return s;
