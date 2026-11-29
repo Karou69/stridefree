@@ -1,4 +1,4 @@
-// Dönem bazlı istatistikler: hafta / ay / yıl / tümü.
+// Statystyki okresowe: tydzień / miesiąc / rok / wszystko.
 import 'l10n.dart';
 import 'models.dart';
 
@@ -41,12 +41,12 @@ class PeriodStats {
   final List<WorkoutSession> sessions;
   final int todayIndex;
 
-  double? _km;
-  int? _sec;
-  double? _kcal;
-  int? _activeDays;
+  bool _summaryComputed = false;
+  double _km = 0;
+  int _sec = 0;
+  double _kcal = 0;
+  int _activeDays = 0;
   WorkoutSession? _best;
-  bool _bestComputed = false;
 
   PeriodStats({
     required this.period,
@@ -59,9 +59,43 @@ class PeriodStats {
     required this.todayIndex,
   });
 
-double km() => _km ??= (sessions.fold<double>(0.0, (a, s) => a + s.distanceKm));
-int sec() => _sec ??= (sessions.fold<int>(0, (a, s) => a + s.durationSec));
-double kcal() => _kcal ??= (sessions.fold<double>(0.0, (a, s) => a + s.kcal));
+  void _ensureSummary() {
+    if (_summaryComputed) return;
+    _summaryComputed = true;
+    var k = 0.0;
+    var s = 0;
+    var kc = 0.0;
+    final days = <int>{};
+    WorkoutSession? top;
+    for (final item in sessions) {
+      k += item.distanceKm;
+      s += item.durationSec;
+      kc += item.kcal;
+      days.add((item.start.year << 9) | (item.start.month << 5) | item.start.day);
+      if (top == null || item.distanceKm > top.distanceKm) top = item;
+    }
+    _km = k;
+    _sec = s;
+    _kcal = kc;
+    _activeDays = days.length;
+    _best = top;
+  }
+
+  double km() {
+    _ensureSummary();
+    return _km;
+  }
+
+  int sec() {
+    _ensureSummary();
+    return _sec;
+  }
+
+  double kcal() {
+    _ensureSummary();
+    return _kcal;
+  }
+
   int get count => sessions.length;
 
   double total(Metric m) => switch (m) {
@@ -79,11 +113,8 @@ double kcal() => _kcal ??= (sessions.fold<double>(0.0, (a, s) => a + s.kcal));
   List<double> values(Metric m) => [for (final b in buckets) _value(b, m)];
 
   WorkoutSession? get best {
-    if (_bestComputed) return _best;
-    _bestComputed = true;
-    return _best = sessions.isEmpty
-        ? null
-        : sessions.reduce((a, b) => a.distanceKm >= b.distanceKm ? a : b);
+    _ensureSummary();
+    return _best;
   }
 
   double? get avgPace {
@@ -91,11 +122,12 @@ double kcal() => _kcal ??= (sessions.fold<double>(0.0, (a, s) => a + s.kcal));
     return k < 0.01 ? null : sec() / 60.0 / k;
   }
 
-  int get activeDays => _activeDays ??= sessions
-      .map((s) => (s.start.year << 9) | (s.start.month << 5) | s.start.day)
-      .toSet()
-      .length;
+  int get activeDays {
+    _ensureSummary();
+    return _activeDays;
+  }
 }
+
 double _value(Iterable<WorkoutSession> list, Metric m) => switch (m) {
   Metric.distance => list.fold(0.0, (a, s) => a + s.distanceKm),
   Metric.time => list.fold(0.0, (a, s) => a + s.durationSec / 60.0),
@@ -127,13 +159,13 @@ PeriodStats computePeriod(
       labels = dayShort;
       final last = DateTime(end.year, end.month, end.day - 1);
       title = offset == 0
-          ? tx('Bu hafta', 'This week')
+          ? tx('Ten tydzień', 'This week')
           : offset == -1
           ? tx('Poprzedni tydzień', 'Last week')
           : '${start.day} ${monthShort[start.month - 1]} – ${last.day} ${monthShort[last.month - 1]}'
                 '${last.year != today.year ? ' ${last.year}' : ''}';
       if (!today.isBefore(start) && today.isBefore(end)) {
-        todayIdx = today.difference(start).inDays;
+        todayIdx = today.weekday - 1;
       }
     case Period.month:
       start = DateTime(today.year, today.month + offset, 1);
@@ -141,7 +173,7 @@ PeriodStats computePeriod(
       bucketCount = end.difference(start).inDays;
       labels = [for (var i = 1; i <= bucketCount; i++) '$i'];
       title = offset == 0
-          ? tx('Bu ay', 'This month')
+          ? tx('Ten miesiąc', 'This month')
           : '${monthLong[start.month - 1]}${start.year != today.year ? ' ${start.year}' : ''}';
       if (!today.isBefore(start) && today.isBefore(end)) {
         todayIdx = today.day - 1;
@@ -151,7 +183,7 @@ PeriodStats computePeriod(
       end = DateTime(start.year + 1, 1, 1);
       bucketCount = 12;
       labels = monthShort;
-      title = offset == 0 ? tx('Bu yıl', 'This year') : '${start.year}';
+      title = offset == 0 ? tx('Ten rok', 'This year') : '${start.year}';
       if (!today.isBefore(start) && today.isBefore(end)) {
         todayIdx = today.month - 1;
       }
@@ -164,7 +196,7 @@ PeriodStats computePeriod(
       end = DateTime(today.year + 1, 1, 1);
       bucketCount = today.year - firstYear + 1;
       labels = [for (var y = firstYear; y <= today.year; y++) '$y'];
-      title = tx('Tüm zamanlar', 'All time');
+      title = tx('Cały czas', 'All time');
       todayIdx = bucketCount - 1;
   }
 
@@ -176,7 +208,7 @@ PeriodStats computePeriod(
   final buckets = List.generate(bucketCount, (_) => <WorkoutSession>[]);
   for (final s in inRange) {
     final idx = switch (p) {
-      Period.week => s.start.difference(start).inDays,
+      Period.week => s.start.weekday - 1,
       Period.month => s.start.day - 1,
       Period.year => s.start.month - 1,
       Period.all => s.start.year - start.year,
