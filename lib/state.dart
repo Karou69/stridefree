@@ -768,7 +768,7 @@ class WorkoutController extends ChangeNotifier {
     dev.keepAlive = true;
 
     final minS = t.minSpeed;
-    _commandedSpeed = (dev.last.speedKmh ?? minS).clamp(minS, t.maxSpeed);
+    _commandedSpeed = (dev.last.speedKmh ?? minS).clamp(minS, 25.0);
     _lastSentSpeed = -1;
     _variationOffset = 0;
     _nextVariationIn = 8 + _rnd.nextInt(6);
@@ -943,8 +943,7 @@ class WorkoutController extends ChangeNotifier {
   (double, double) _speedBounds(Treadmill? t) {
     final minS = t?.minSpeed ?? 1.0;
     final limit = settings.speedLimit;
-    final rawMax = t == null ? limit : (t.maxSpeed < limit ? t.maxSpeed : limit);
-    final maxS = rawMax < minS ? minS : rawMax;
+    final maxS = limit < minS ? minS : limit;
     return (minS, maxS);
   }
 
@@ -1075,7 +1074,6 @@ class WorkoutController extends ChangeNotifier {
       _lastDeviceDist = null;
       _lastDeviceSteps = null;
       _autosave();
-      // Wysyłamy stop(), żeby bieżnia wróciła do stanu gotowości zamiast blokady PAUSE
       await dev.treadmill?.stop();
       WorkoutBackground.update(
         title,
