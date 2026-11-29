@@ -26,6 +26,12 @@ class _Track400ViewState extends State<Track400View> {
   int _lastLap = 0;
 
   @override
+  void initState() {
+    super.initState();
+    _lastLap = (widget.distanceM / 400).floor();
+  }
+
+  @override
   void didUpdateWidget(covariant Track400View oldWidget) {
     super.didUpdateWidget(oldWidget);
     final currentLap = (widget.distanceM / 400).floor();
@@ -58,29 +64,53 @@ class _Track400ViewState extends State<Track400View> {
             children: [
               Icon(Icons.stadium_outlined, size: 16, color: cs.primary),
               const SizedBox(width: 6),
-              Text(
-                isEn
-                    ? '400m Track · ${metersLeft}m to lap'
-                    : 'Tor 400 m · do końca kółka: $metersLeft m',
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                  color: cs.onSurfaceVariant,
+              Expanded(
+                child: Text(
+                  tx(
+                    'Tor 400 m · do końca kółka: $metersLeft m',
+                    '400m Track · ${metersLeft}m to lap',
+                  ),
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: cs.onSurfaceVariant,
+                  ),
                 ),
               ),
-              const Spacer(),
+              if (widget.hr != null && widget.hr! > 0) ...[
+                const Icon(Icons.favorite, size: 13, color: Colors.redAccent),
+                const SizedBox(width: 3),
+                Text(
+                  '${widget.hr}',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    color: cs.onSurface,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+                const SizedBox(width: 8),
+              ],
               InkWell(
                 onTap: widget.onExitTrack,
                 borderRadius: BorderRadius.circular(8),
                 child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 3,
+                  ),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Icon(Icons.grid_view_rounded, size: 14, color: cs.primary),
+                      Icon(
+                        Icons.grid_view_rounded,
+                        size: 14,
+                        color: cs.primary,
+                      ),
                       const SizedBox(width: 4),
                       Text(
-                        isEn ? 'Tiles' : 'Kafelki',
+                        tx('Kafelki', 'Tiles'),
                         style: TextStyle(
                           fontSize: 12,
                           fontWeight: FontWeight.w700,
@@ -113,12 +143,12 @@ class _Track400ViewState extends State<Track400View> {
                       children: [
                         Text(
                           '$laps',
-                          style: TextStyle(
+                          style: const TextStyle(
                             fontSize: 44,
                             height: 1.0,
                             fontWeight: FontWeight.w900,
                             color: Colors.white,
-                            fontFeatures: const [FontFeature.tabularFigures()],
+                            fontFeatures: [FontFeature.tabularFigures()],
                           ),
                         ),
                         const SizedBox(width: 6),
@@ -126,12 +156,12 @@ class _Track400ViewState extends State<Track400View> {
                           isEn
                               ? (laps == 1 ? 'LAP' : 'LAPS')
                               : (laps == 1
-                                  ? 'OKRĄŻENIE'
-                                  : (laps % 10 >= 2 &&
+                                    ? 'OKRĄŻENIE'
+                                    : (laps % 10 >= 2 &&
                                           laps % 10 <= 4 &&
                                           (laps % 100 < 12 || laps % 100 > 14))
-                                      ? 'OKRĄŻENIA'
-                                      : 'OKRĄŻEŃ'),
+                                    ? 'OKRĄŻENIA'
+                                    : 'OKRĄŻEŃ'),
                           style: TextStyle(
                             fontSize: 13,
                             fontWeight: FontWeight.w800,
@@ -161,6 +191,7 @@ class _Track400ViewState extends State<Track400View> {
     );
   }
 }
+
 class _TrackPainter extends CustomPainter {
   final double progress;
   final Color accentColor;
@@ -209,7 +240,7 @@ class _TrackPainter extends CustomPainter {
     canvas.drawRRect(trackRect.deflate(trackWidth / 2), linePaint);
     canvas.drawRRect(trackRect.inflate(trackWidth / 2), linePaint);
 
-    // Środek toru (linia przerywana oddzielająca tory)
+    // Środek toru
     final midLinePaint = Paint()
       ..color = Colors.white.withValues(alpha: 0.08)
       ..style = PaintingStyle.stroke
