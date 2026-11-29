@@ -31,8 +31,8 @@ class SettingsStore extends ChangeNotifier {
   void setShowHeartRate(bool v) {
     prefs.setBool('showHr', showHeartRate = v);
     notifyListeners();
-}
-  
+  }
+
   String language = prefs.getString('lang') ?? 'system';
 
   void applyLanguage() {
@@ -126,6 +126,7 @@ class SettingsStore extends ChangeNotifier {
     return 5;
   }
 }
+
 // ---------------------------------------------------------------------------
 class ProgramStore extends ChangeNotifier {
   final List<WorkoutProgram> custom = [];
@@ -264,6 +265,7 @@ class HistoryStore extends ChangeNotifier {
       ? null
       : sessions.reduce((a, b) => a.distanceKm >= b.distanceKm ? a : b);
 }
+
 // ---------------------------------------------------------------------------
 class DeviceManager extends ChangeNotifier {
   Treadmill? treadmill;
@@ -345,69 +347,64 @@ class DeviceManager extends ChangeNotifier {
     notifyListeners();
     final make = _lastMake!;
     for (var i = 0; i < 24 && keepAlive && treadmill == null; i++) {
-      await Future.delayed(const Duration(seconds: 5));
-      if (!keepAlive || treadmill != null) break;
-      if (await _attach(make)) break;
-    }
-    reconnecting = false;
-    error = treadmill == null
-        ? tx(
-            'Koşu bandına yeniden bağlanılamadı.',
-            'Could not reconnect to the treadmill.',
-          )
-        : null;
-    notifyListeners();
-  }
-
-  void _clearTreadmill() {
-    _dataSub?.cancel();
-    _connSub?.cancel();
-    treadmill = null;
-    last = const TreadmillData();
-    notifyListeners();
-  }
-
-  Future<void> disconnectTreadmill() async {
-    final t = treadmill;
-    _clearTreadmill();
-    await t?.disconnect();
-  }
-
-  Future<void> connectHrm(BluetoothDevice d) async {
-    busy = true;
-    error = null;
-    notifyListeners();
-    try {
-      await disconnectHrm();
-      final m = await HeartRateMonitor.connect(d);
-      hrm = m;
-      _hrSub = m.heartRate.listen((v) {
-        strapHr = v > 0 ? v : null;
-        notifyListeners();
-      });
-    } catch (e) {
-      error = e.toString().replaceFirst('Exception: ', '');
-    }
-    busy = false;
-    notifyListeners();
-  }
-
-  Future<void> disconnectHrm() async {
-    await _hrSub?.cancel();
-    await hrm?.disconnect();
-    hrm = null;
-    strapHr = null;
-    notifyListeners();
-  }
-
-  @override
-  void dispose() {
-    _dataSub?.cancel();
-    _connSub?.cancel();
-    _hrSub?.cancel();
-    _dataCtrl.close();
-    super.dispose();
-  }
+await Future.delayed(const Duration(seconds: 5));
+if (!keepAlive || treadmill != null) break;
+if (await _attach(make)) break;
+}
+reconnecting = false;
+error = treadmill == null
+? tx(
+'Koşu bandına yeniden bağlanılamadı.',
+'Could not reconnect to the treadmill.',
+)
+: null;
+notifyListeners();
+}
+void _clearTreadmill() {
+_dataSub?.cancel();
+_connSub?.cancel();
+treadmill = null;
+last = const TreadmillData();
+notifyListeners();
+}
+Future disconnectTreadmill() async {
+final t = treadmill;
+_clearTreadmill();
+await t?.disconnect();
+}
+Future connectHrm(BluetoothDevice d) async {
+busy = true;
+error = null;
+notifyListeners();
+try {
+await disconnectHrm();
+final m = await HeartRateMonitor.connect(d);
+hrm = m;
+_hrSub = m.heartRate.listen((v) {
+strapHr = v > 0 ? v : null;
+notifyListeners();
+});
+} catch (e) {
+error = e.toString().replaceFirst('Exception: ', '');
+}
+busy = false;
+notifyListeners();
+}
+Future disconnectHrm() async {
+await _hrSub?.cancel();
+await hrm?.disconnect();
+hrm = null;
+strapHr = null;
+notifyListeners();
+}
+@override
+void dispose() {
+_dataSub?.cancel();
+_connSub?.cancel();
+_hrSub?.cancel();
+_dataCtrl.close();
+super.dispose();
+}
 }
 // ---------------------------------------------------------------------------
 enum RunState { idle, countdown, running, paused }
@@ -771,139 +768,54 @@ class WorkoutController extends ChangeNotifier {
 
   void _applySegment(int i) {
     segmentIndex = i;
-    final s = program!.segments[i];
-    HapticFeedback.heavyImpact();
-    setSpeed(s.speed);
-    setIncline(s.incline);
-  }
-
-  Future<void> setSpeed(double v) async {
-    final t = dev.treadmill;
-    if (t == null) return;
-    final lim = settings.speedLimit < t.maxSpeed
-        ? settings.speedLimit
-        : t.maxSpeed;
-    targetSpeed = (v.clamp(t.minSpeed, lim) * 10).round() / 10;
-    notifyListeners();
-    await t.setSpeed(targetSpeed);
-  }
-
-  Future<void> setIncline(double v) async {
-    final t = dev.treadmill;
-    if (t == null) return;
-    targetIncline = (v.clamp(t.minIncline, t.maxIncline) * 10).round() / 10;
-    notifyListeners();
-    await t.setIncline(targetIncline);
-  }
-
-  void nudgeSpeed(int dir) => setSpeed(targetSpeed + dir * settings.speedStep);
-  void nudgeIncline(int dir) => setIncline(targetIncline + dir);
-
-  Future<bool> togglePause() async {
-    final t = dev.treadmill;
-    if (state == RunState.running) {
-      _pauseClock();
-      state = RunState.paused;
-      _autosave();
-      notifyListeners();
-      await t?.pause();
-      return true;
-    }
-    if (state == RunState.paused) {
-      if (t == null) return false;
-      pausedByDisconnect = false;
-      state = RunState.running;
-      _resumeClock();
-      notifyListeners();
-      await t.start();
-      await t.setSpeed(targetSpeed);
-      if (targetIncline != 0) await t.setIncline(targetIncline);
-      return true;
-    }
-    return false;
-  }
-  WorkoutSession? _snapshot({bool copyLists = false}) {
-    if (_startTime == null) return null;
-    return WorkoutSession(
-      id: _startTime!.microsecondsSinceEpoch.toString(),
-      start: _startTime!,
-      title: title,
-      durationSec: elapsed,
-      distanceKm: distanceM / 1000,
-      kcal: kcal,
-      maxSpeed: maxSpeed,
-      avgHr: _hrWeight > 0 ? (_hrSum / _hrWeight).round() : null,
-      maxHr: _maxHr > 0 ? _maxHr : null,
-      elevationM: elevationM,
-      steps: steps.round(),
-      stepsEstimated: stepsEstimated,
-      speedSamples: copyLists ? List.of(speedSamples) : speedSamples,
-      hrSamples: copyLists ? List.of(hrSamples) : hrSamples,
-    );
-  }
-
-  void _autosave() {
-    if (state != RunState.running && state != RunState.paused) return;
-    if (state == RunState.running) elapsed = _elapsedNow();
-    final s = _snapshot();
-    if (s == null || s.durationSec < 1) return;
-    prefs.setString(_kActiveWorkout, jsonEncode(s.toJson()));
-  }
-
-  void _clearAutosave() => prefs.remove(_kActiveWorkout);
-
-  WorkoutSession? finish() {
-    if (state == RunState.idle) return null;
-    if (state == RunState.running) _pauseClock();
-    _timer?.cancel();
-    _dataSub?.cancel();
-    dev.keepAlive = false;
-    dev.treadmill?.stop();
-    WakelockPlus.disable().catchError((_) {});
-    WorkoutBackground.stop();
-    WorkoutSession? s;
-    if (elapsed >= 20) {
-      s = _snapshot(copyLists: true);
-      if (s != null) history.add(s);
-    }
-    _clearAutosave();
-    lastFinished = s;
-    state = RunState.idle;
-    targetSpeed = 0;
-    targetIncline = 0;
-    pausedByDisconnect = false;
-    notifyListeners();
-    return s;
-  }
-
-  WorkoutSession? lastFinished;
-
-  WorkoutSession? get recoverable {
-    if (active) return null;
-    final raw = prefs.getString(_kActiveWorkout);
-    if (raw == null) return null;
-    try {
-      final s = WorkoutSession.fromJson(
-        Map<String, dynamic>.from(jsonDecode(raw) as Map),
-      );
-      return s.durationSec >= 20 ? s : null;
-    } catch (_) {
-      return null;
-    }
-  }
-
-  void resolveRecovery({required bool save}) {
-    final s = recoverable;
-    if (save && s != null) history.importMany([s]);
-    _clearAutosave();
-    notifyListeners();
-  }
-
-  @override
-  void dispose() {
-    _lifecycle.dispose();
-    _timer?.cancel();
-    _dataSub?.cancel();
-    super.dispose();
-  }
+WorkoutSession? finish() {
+if (state == RunState.idle) return null;
+if (state == RunState.running) _pauseClock();
+_timer?.cancel();
+dataSub?.cancel();
+dev.keepAlive = false;
+dev.treadmill?.stop();
+WakelockPlus.disable().catchError(() {});
+WorkoutBackground.stop();
+WorkoutSession? s;
+if (elapsed >= 20) {
+s = _snapshot(copyLists: true);
+if (s != null) history.add(s);
 }
+_clearAutosave();
+lastFinished = s;
+state = RunState.idle;
+targetSpeed = 0;
+targetIncline = 0;
+pausedByDisconnect = false;
+notifyListeners();
+return s;
+}
+WorkoutSession? lastFinished;
+WorkoutSession? get recoverable {
+if (active) return null;
+final raw = prefs.getString(kActiveWorkout);
+if (raw == null) return null;
+try {
+final s = WorkoutSession.fromJson(
+Map<String, dynamic>.from(jsonDecode(raw) as Map),
+);
+return s.durationSec >= 20 ? s : null;
+} catch () {
+return null;
+}
+}
+void resolveRecovery({required bool save}) {
+final s = recoverable;
+if (save && s != null) history.importMany([s]);
+_clearAutosave();
+notifyListeners();
+}
+@override
+void dispose() {
+_lifecycle.dispose();
+_timer?.cancel();
+_dataSub?.cancel();
+super.dispose();
+}
+  }
