@@ -6,6 +6,7 @@ import '../models.dart';
 import '../state.dart';
 import '../widgets.dart';
 import 'history.dart';
+import '../track_view.dart';
 
 Future<void> startWorkout(
   BuildContext context, {
@@ -360,6 +361,7 @@ class _LiveWorkoutStats extends StatefulWidget {
 
 class _LiveWorkoutStatsState extends State<_LiveWorkoutStats> {
   bool _showPaceHero = false;
+  bool _showTrack = false;
 
   @override
   Widget build(BuildContext context) {
@@ -425,7 +427,22 @@ class _LiveWorkoutStatsState extends State<_LiveWorkoutStats> {
             ],
           ),
           SizedBox(height: isLandscape ? 6 : 12),
-          _Metrics(wc: wc, hr: hr, zone: zone, compact: isLandscape),
+          if (_showTrack)
+  Track400View(
+    distanceM: wc.distanceM,
+    speedKmh: wc.speed,
+    hr: hr,
+    onExitTrack: () => setState(() => _showTrack = false),
+  )
+else
+  _Metrics(
+    wc: wc,
+    hr: hr,
+    zone: zone,
+    compact: isLandscape,
+    onTapDistance: () => setState(() => _showTrack = true),
+  ),
+
         ],
       ),
     );
@@ -488,22 +505,28 @@ class _Metrics extends StatelessWidget {
   final int? hr;
   final int zone;
   final bool compact;
+  final VoidCallback? onTapDistance;
   const _Metrics({
     required this.wc,
     required this.hr,
     required this.zone,
     this.compact = false,
+    this.onTapDistance,
   });
 
   @override
   Widget build(BuildContext context) {
     final tiles = [
-      MetricTile(
-        label: tx('Mesafe', 'Distance'),
-        value: (wc.distanceM / 1000).toStringAsFixed(2),
-        unit: 'km',
-        icon: Icons.straighten,
+      GestureDetector(
+        onTap: onTapDistance,
+        child: MetricTile(
+          label: isEn ? 'Distance 🏟️' : 'Dystans 🏟️',
+          value: (wc.distanceM / 1000).toStringAsFixed(2),
+          unit: 'km',
+          icon: Icons.straighten,
+        ),
       ),
+
       MetricTile(
         label: tx('Kalori', 'Calories'),
         value: wc.kcal.toStringAsFixed(0),
