@@ -1,10 +1,3 @@
-// Antrenman sırasında uygulamanın arka planda öldürülmemesi için.
-//
-// Android: bildirim çubuğunda görünen bir "ön plan servisi" başlatılır; sistem,
-//          bu servis çalışırken uygulamayı (YouTube vb. açıkken bile) kapatmaz.
-// iOS:     arka plan modu kullanılmıyor (App Review 2.5.4); uygulama askıya alınır.
-//          Geri dönüldüğünde WorkoutController aradaki süreyi bandın sayaçlarından
-//          telafi eder; antrenman her 5 sn ve arka plana geçerken kaydedilir.
 import 'dart:io' show Platform;
 
 import 'package:flutter/foundation.dart';
@@ -12,19 +5,21 @@ import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 
 import 'l10n.dart';
 
-bool get _isAndroid => !kIsWeb && Platform.isAndroid;
+final bool _isAndroid = !kIsWeb && Platform.isAndroid;
 
 class WorkoutBackground {
   static bool _initialized = false;
+  static bool _running = false;
+  static String? _lastText;
 
   static void _init() {
     if (_initialized) return;
     FlutterForegroundTask.init(
       androidNotificationOptions: AndroidNotificationOptions(
         channelId: 'workout',
-        channelName: tx('Aktif antrenman', 'Active workout'),
+        channelName: tx('Aktywny trening', 'Active workout'),
         channelDescription: tx(
-          'Antrenman sürerken gösterilir; uygulamanın kapanmasını önler.',
+          'Wyświetlane podczas treningu; zapobiega zamknięciu aplikacji w tle.',
           'Shown during a workout; keeps the app from being closed.',
         ),
         onlyAlertOnce: true,
@@ -35,8 +30,8 @@ class WorkoutBackground {
       ),
       foregroundTaskOptions: ForegroundTaskOptions(
         eventAction: ForegroundTaskEventAction.nothing(),
-        allowWakeLock: true,
-        stopWithTask: false,
+        allowWakeLock: false,
+        stopWithTask: true,
       ),
     );
     _initialized = true;
@@ -50,7 +45,9 @@ class WorkoutBackground {
       if (perm != NotificationPermission.granted) {
         await FlutterForegroundTask.requestNotificationPermission();
       }
-      if (await FlutterForegroundTask.isRunningService) {
+      _lastText = text;
+      if (_running || await FlutterForegroundTask.isRunningService) {
+        _running = true;
         await FlutterForegroundTask.updateService(
           notificationTitle: title,
           notificationText: text,
@@ -62,14 +59,16 @@ class WorkoutBackground {
           notificationTitle: title,
           notificationText: text,
         );
+        _running = true;
       }
     } catch (e) {
-      debugPrint('Ön plan servisi başlatılamadı: $e');
+      debugPrint('Foreground service error: $e');
     }
   }
 
   static Future<void> update(String title, String text) async {
-    if (!_isAndroid || !_initialized) return;
+    if (!_isAndroid || !_initialized || !_running || _lastText == text) return;
+    _lastText = text;
     try {
       await FlutterForegroundTask.updateService(
         notificationTitle: title,
@@ -80,6 +79,8 @@ class WorkoutBackground {
 
   static Future<void> stop() async {
     if (!_isAndroid || !_initialized) return;
+    _running = false;
+    _lastText = null;
     try {
       await FlutterForegroundTask.stopService();
     } catch (_) {}
