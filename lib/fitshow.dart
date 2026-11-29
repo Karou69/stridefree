@@ -303,24 +303,29 @@ class FitShowTreadmill extends Treadmill {
       return;
     }
 
-    while (_rxBuffer.isNotEmpty) {
-      final startIdx = _rxBuffer.indexOf(0x02);
+    var offset = 0;
+    final len = _rxBuffer.length;
+    while (offset < len) {
+      final startIdx = _rxBuffer.indexOf(0x02, offset);
       if (startIdx == -1) {
         _rxBuffer.clear();
         return;
       }
-      if (startIdx > 0) {
-        _rxBuffer.removeRange(0, startIdx);
-      }
+      offset = startIdx;
 
-      final endIdx = _rxBuffer.indexOf(0x03, 1);
+      final endIdx = _rxBuffer.indexOf(0x03, offset + 1);
       if (endIdx == -1) {
-        return;
+        break;
       }
 
-      final frame = _rxBuffer.sublist(0, endIdx + 1);
-      _rxBuffer.removeRange(0, endIdx + 1);
-      _onPacket(frame);
+      _onPacket(_rxBuffer.sublist(offset, endIdx + 1));
+      offset = endIdx + 1;
+    }
+
+    if (offset >= _rxBuffer.length) {
+      _rxBuffer.clear();
+    } else if (offset > 0) {
+      _rxBuffer.removeRange(0, offset);
     }
   }
 
