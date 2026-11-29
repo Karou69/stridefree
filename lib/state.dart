@@ -1072,8 +1072,11 @@ class WorkoutController extends ChangeNotifier {
       _pauseClock();
       state = RunState.paused;
       pausedByDisconnect = false;
+      _lastDeviceDist = null;
+      _lastDeviceSteps = null;
       _autosave();
-      await dev.treadmill?.pause();
+      // Wysyłamy stop(), żeby bieżnia wróciła do stanu gotowości zamiast blokady PAUSE
+      await dev.treadmill?.stop();
       WorkoutBackground.update(
         title,
         '${tx('Wstrzymano', 'Paused')} · ${fmtDuration(elapsed)}',
