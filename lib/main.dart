@@ -137,20 +137,20 @@ class _RootNavState extends State<RootNav> {
       barrierDismissible: false,
       builder: (c) => AlertDialog(
         icon: const Icon(Icons.restore),
-        title: Text(tx('Yarım kalan antrenman', 'Unfinished workout')),
+        title: Text(tx('Niedokończony trening', 'Unfinished workout')),
         content: Text(
-          '${tx('Uygulama antrenman sırasında kapanmış. Son kaydedilen hâli:', 'The app closed during a workout. Last saved state:')}\n\n'
+          '${tx('Aplikacja została zamknięta podczas treningu. Ostatni zapisany stan:', 'The app closed during a workout. Last saved state:')}\n\n'
           '${s.title}\n${fmtDuration(s.durationSec)} · '
           '${s.distanceKm.toStringAsFixed(2)} km · ${s.kcal.round()} kcal',
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(c, false),
-            child: Text(tx('Sil', 'Delete')),
+            child: Text(tx('Usuń', 'Delete')),
           ),
           FilledButton(
             onPressed: () => Navigator.pop(c, true),
-            child: Text(tx('Geçmişe kaydet', 'Save to history')),
+            child: Text(tx('Zapisz w historii', 'Save to history')),
           ),
         ],
       ),
@@ -182,15 +182,15 @@ class _RootNavState extends State<RootNav> {
         destinations: [
           NavigationDestination(
             icon: const Icon(Icons.directions_run),
-            label: tx('Koşu', 'Run'),
+            label: tx('Bieg', 'Run'),
           ),
           NavigationDestination(
             icon: const Icon(Icons.view_timeline),
-            label: tx('Programlar', 'Programs'),
+            label: tx('Programy', 'Programs'),
           ),
           NavigationDestination(
             icon: const Icon(Icons.insights),
-            label: tx('Geçmiş', 'History'),
+            label: tx('Historia', 'History'),
           ),
           NavigationDestination(
             icon: const Icon(Icons.person),
