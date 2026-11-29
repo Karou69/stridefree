@@ -189,12 +189,14 @@ class WorkoutSession {
     source: j['src'] as String?,
   );
 }
-
 // ---------- Adım tahmini ----------
 
 double strideLengthM(double heightCm, double kmh) {
   final h = heightCm / 100;
-  if (kmh < 7) return h * 0.415;
+  if (kmh < 7) {
+    final factor = (0.37 + (kmh * 0.015)).clamp(0.38, 0.48);
+    return h * factor;
+  }
   return h * (0.6 + ((kmh - 7) * 0.025).clamp(0.0, 0.2));
 }
 
@@ -256,10 +258,9 @@ List<WorkoutProgram> get builtInPrograms {
     WorkoutProgram(
       id: 'b_walk',
       name: tx('Tempolu Yürüyüş', 'Brisk Walk'),
-      description: tx(
-        'Başlangıç için 30 dk düşük tempolu yürüyüş, hafif eğim.',
-        '30 min easy-paced walk with a slight incline. Great for beginners.',
-      ),
+      description: isEn
+          ? '30 min easy-paced walk with a slight incline. Great for beginners.'
+          : '30 min spokojnego marszu z lekkim nachyleniem. Świetny na początek.',
       builtIn: true,
       segments: [
         Segment(durationSec: 300, speed: 4.0),
@@ -272,10 +273,9 @@ List<WorkoutProgram> get builtInPrograms {
     WorkoutProgram(
       id: 'b_hiit',
       name: 'HIIT 20',
-      description: tx(
-        '8 tur 30 sn sprint / 90 sn toparlanma. Yağ yakımı için ideal.',
-        '8 rounds of 30 s sprint / 90 s recovery. Ideal for burning fat.',
-      ),
+      description: isEn
+          ? '8 rounds of 30 s sprint / 90 s recovery. Ideal for burning fat.'
+          : '8 rund: 30 s sprintu / 90 s odpoczynku. Idealny na spalanie tłuszczu.',
       builtIn: true,
       segments: [
         Segment(durationSec: 180, speed: 5.0),
@@ -286,10 +286,9 @@ List<WorkoutProgram> get builtInPrograms {
     WorkoutProgram(
       id: 'b_hill',
       name: tx('Tepe Tırmanışı', 'Hill Climb'),
-      description: tx(
-        'Eğimi kademeli artıran, bacak kuvveti odaklı 25 dk.',
-        '25 min of gradually rising incline, focused on leg strength.',
-      ),
+      description: isEn
+          ? '25 min of gradually rising incline, focused on leg strength.'
+          : '25 min stopniowo rosnącego nachylenia, wzmacnia mięśnie nóg.',
       builtIn: true,
       segments: [
         Segment(durationSec: 180, speed: 5.0),
@@ -305,10 +304,9 @@ List<WorkoutProgram> get builtInPrograms {
     WorkoutProgram(
       id: 'b_12330',
       name: tx('Eğimli 30', 'Incline 30'),
-      description: tx(
-        '%12 eğim, 4.8 km/s, 30 dakika. Klasik eğimli yürüyüş.',
-        '12% incline, 4.8 km/h, 30 minutes. The classic incline walk.',
-      ),
+      description: isEn
+          ? '12% incline, 4.8 km/h, 30 minutes. The classic incline walk.'
+          : '12% nachylenia, 4.8 km/h, 30 minut. Klasyczny marsz pod górę.',
       builtIn: true,
       segments: [
         Segment(durationSec: 120, speed: 4.0, incline: 4),
@@ -319,10 +317,9 @@ List<WorkoutProgram> get builtInPrograms {
     WorkoutProgram(
       id: 'b_c25k',
       name: tx('5K Hazırlık – 1. Hafta', '5K Prep – Week 1'),
-      description: tx(
-        '60 sn koşu / 90 sn yürüyüş × 8. Sıfırdan 5K koşusuna giden plan.',
-        '60 s run / 90 s walk × 8. The plan that takes you from zero to 5K.',
-      ),
+      description: isEn
+          ? '60 s run / 90 s walk × 8. The plan that takes you from zero to 5K.'
+          : '60 s biegu / 90 s marszu × 8. Plan prowadzący od zera do 5 km.',
       builtIn: true,
       segments: [
         Segment(durationSec: 300, speed: 5.0),
@@ -333,32 +330,30 @@ List<WorkoutProgram> get builtInPrograms {
     WorkoutProgram(
       id: 'b_pyramid',
       name: tx('Piramit Koşu', 'Pyramid Run'),
-      description: tx(
-        'Hız 7→11→7 km/s, her basamak 2 dk.',
-        'Speed 7 → 11 → 7 km/h, 2 min per step.',
-      ),
+      description: isEn
+          ? 'Speed 7 → 11 → 7 km/h, 2 min per step.'
+          : 'Prędkość 7 → 11 → 7 km/h, po 2 min na każdy poziom.',
       builtIn: true,
       segments: [
         Segment(durationSec: 180, speed: 5.0),
         for (final s in [7.0, 8.0, 9.0, 10.0, 11.0, 10.0, 9.0, 8.0, 7.0])
           Segment(durationSec: 120, speed: s),
-Segment(durationSec: 180, speed: 5.0),
-],
-),
-WorkoutProgram(
-id: 'b_fatburn',
-name: tx('Yağ Yakım Bölgesi', 'Fat Burn Zone'),
-description: tx(
-'40 dk orta tempo, nabzı %60-70 bölgesinde tutar.',
-'40 min at a moderate pace, keeps heart rate in the 60–70% zone.',
-),
-builtIn: true,
-segments: [
-Segment(durationSec: 300, speed: 5.0),
-Segment(durationSec: 600, speed: 6.5, incline: 2),
-Segment(durationSec: 600, speed: 7.0, incline: 3),
-Segment(durationSec: 600, speed: 6.5, incline: 4),
-Segment(durationSec: 300, speed: 5.0),
+        Segment(durationSec: 180, speed: 5.0),
+      ],
+    ),
+    WorkoutProgram(
+      id: 'b_fatburn',
+      name: tx('Yağ Yakım Bölgesi', 'Fat Burn Zone'),
+      description: isEn
+          ? '40 min at a moderate pace, keeps heart rate in the 60–70% zone.'
+          : '40 min w umiarkowanym tempie, utrzymuje tętno w strefie 60–70%.',
+      builtIn: true,
+      segments: [
+        Segment(durationSec: 300, speed: 5.0),
+        Segment(durationSec: 600, speed: 6.5, incline: 2),
+        Segment(durationSec: 600, speed: 7.0, incline: 3),
+        Segment(durationSec: 600, speed: 6.5, incline: 4),
+        Segment(durationSec: 300, speed: 5.0),
       ],
     ),
   ];
