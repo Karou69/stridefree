@@ -538,8 +538,8 @@ class _ImportScreenState extends State<ImportScreen> {
       ),
     );
   }
+ }
 }
-
 void exportSessionTcx(BuildContext context, WorkoutSession s) {
   final t = s.start;
   saveTextFile(
