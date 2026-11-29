@@ -354,8 +354,15 @@ class _WorkoutHeader extends StatelessWidget {
   }
 }
 
-class _LiveWorkoutStats extends StatelessWidget {
+class _LiveWorkoutStats extends StatefulWidget {
   const _LiveWorkoutStats();
+
+  @override
+  State<_LiveWorkoutStats> createState() => _LiveWorkoutStatsState();
+}
+
+class _LiveWorkoutStatsState extends State<_LiveWorkoutStats> {
+  bool _showPaceHero = false;
 
   @override
   Widget build(BuildContext context) {
@@ -370,6 +377,8 @@ class _LiveWorkoutStats extends StatelessWidget {
         : (wc.goal.type == GoalType.time
               ? (wc.goal.value * 60).round() - wc.elapsed
               : null);
+
+    final targetPace = wc.targetSpeed < 0.5 ? null : 60 / wc.targetSpeed;
 
     return RepaintBoundary(
       child: Column(
@@ -392,14 +401,26 @@ class _LiveWorkoutStats extends StatelessWidget {
                 ),
               ),
               Expanded(
-                child: _Hero(
-                  label: tx('HIZ km/s', 'SPEED km/h'),
-                  value: wc.speed.toStringAsFixed(1),
-                  sub: tx(
-                    'hedef ${wc.targetSpeed.toStringAsFixed(1)}',
-                    'target ${wc.targetSpeed.toStringAsFixed(1)}',
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () => setState(() => _showPaceHero = !_showPaceHero),
+                  child: _Hero(
+                    label: _showPaceHero
+                        ? (isEn ? 'PACE min/km ⇄' : 'TEMPO min/km ⇄')
+                        : (isEn ? 'SPEED km/h ⇄' : 'PRĘDKOŚĆ km/h ⇄'),
+                    value: _showPaceHero
+                        ? fmtPace(wc.paceMinPerKm)
+                        : wc.speed.toStringAsFixed(1),
+                    sub: _showPaceHero
+                        ? (isEn
+                            ? 'target ${fmtPace(targetPace)}'
+                            : 'cel ${fmtPace(targetPace)}')
+                        : tx(
+                            'hedef ${wc.targetSpeed.toStringAsFixed(1)}',
+                            'target ${wc.targetSpeed.toStringAsFixed(1)}',
+                          ),
+                    color: cs.primary,
                   ),
-                  color: cs.primary,
                 ),
               ),
             ],
@@ -483,12 +504,13 @@ class _Metrics extends StatelessWidget {
         unit: '/km',
         icon: Icons.speed,
       ),
-      MetricTile(
-        label: tx('Eğim', 'Incline'),
-        value: wc.incline.toStringAsFixed(1),
-        unit: '%',
-        icon: Icons.terrain,
-      ),
+      if (!wc.settings.manualInclineEnabled)
+        MetricTile(
+          label: tx('Eğim', 'Incline'),
+          value: wc.incline.toStringAsFixed(1),
+          unit: '%',
+          icon: Icons.terrain,
+        ),
       MetricTile(
         label: zone > 0
             ? tx('Nabız · ${zoneNames[zone]}', 'HR · ${zoneNames[zone]}')
@@ -498,13 +520,12 @@ class _Metrics extends StatelessWidget {
         icon: Icons.favorite,
         color: zone > 0 ? zoneColors[zone] : null,
       ),
-         if (!wc.settings.manualInclineEnabled)
-     MetricTile(
-       label: tx('Tırmanış', 'Elevation'),
-       value: wc.elevationM.toStringAsFixed(0),
-       unit: 'm',
-       icon: Icons.landscape,
-     ),
+      MetricTile(
+        label: tx('Tırmanış', 'Elevation'),
+        value: wc.elevationM.toStringAsFixed(0),
+        unit: 'm',
+        icon: Icons.landscape,
+      ),
     ];
     return GridView(
       gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
@@ -541,79 +562,79 @@ class _Controls extends StatelessWidget {
     final manualEnabled = context.select<SettingsStore, bool>(
       (s) => s.manualInclineEnabled,
     );
-final manualActive = context.select<SettingsStore, bool>(
-(s) => s.manualInclineActive,
-);
-final manualPct = context.select<SettingsStore, double>(
-(s) => s.manualInclinePct,
-);
-return Column(
-crossAxisAlignment: CrossAxisAlignment.stretch,
-children: [
-AdjustControl(
-label: tx('Hız (km/s)', 'Speed (km/h)'),
-value: targetSpeed.toStringAsFixed(1),
-onMinus: () => wc.nudgeSpeed(-1),
-onPlus: () => wc.nudgeSpeed(1),
-),
-const SizedBox(height: 8),
-Wrap(
-spacing: 6,
-runSpacing: 6,
-alignment: WrapAlignment.center,
-children: [
-for (final sp in _speedPresets)
-ActionChip(
-label: Text(sp.toStringAsFixed(sp % 1 == 0 ? 0 : 1)),
-onPressed: () => wc.setSpeed(sp),
-),
-],
-),
-if (manualEnabled) ...[
-const SizedBox(height: 12),
-Card(
-margin: EdgeInsets.zero,
-child: SwitchListTile(
-secondary: const Icon(Icons.terrain),
-title: Text(
-tx(
-'Podkładki podwyższające (${manualPct.toStringAsFixed(1)}%)',
-'Incline risers fitted (${manualPct.toStringAsFixed(1)}%)',
-),
-),
-subtitle: Text(
-tx(
-'Kalori ve tırmanış bu eğime göre hesaplanır',
-'Calories and elevation are calculated for this incline',
-),
-),
-value: manualActive,
-onChanged: (v) =>
-context.read().setManualIncline(active: v),
-),
-),
-] else if (supportsIncline) ...[
-const SizedBox(height: 12),
-AdjustControl(
-label: tx('Eğim (%)', 'Incline (%)'),
-value: targetIncline.toStringAsFixed(0),
-onMinus: () => wc.nudgeIncline(-1),
-onPlus: () => wc.nudgeIncline(1),
-),
-const SizedBox(height: 8),
-Wrap(
-spacing: 6,
-alignment: WrapAlignment.center,
-children: [
-for (final inc in _inclinePresets)
-ActionChip(
-label: Text('${inc.toStringAsFixed(0)}%'),
-onPressed: () => wc.setIncline(inc),
-),
-],
-),
-],
-],
-);
-}
+    final manualActive = context.select<SettingsStore, bool>(
+      (s) => s.manualInclineActive,
+    );
+    final manualPct = context.select<SettingsStore, double>(
+      (s) => s.manualInclinePct,
+    );
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        AdjustControl(
+          label: tx('Hız (km/s)', 'Speed (km/h)'),
+          value: targetSpeed.toStringAsFixed(1),
+          onMinus: () => wc.nudgeSpeed(-1),
+          onPlus: () => wc.nudgeSpeed(1),
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          alignment: WrapAlignment.center,
+          children: [
+            for (final sp in _speedPresets)
+              ActionChip(
+                label: Text(sp.toStringAsFixed(sp % 1 == 0 ? 0 : 1)),
+                onPressed: () => wc.setSpeed(sp),
+              ),
+          ],
+        ),
+        if (manualEnabled) ...[
+          const SizedBox(height: 12),
+          Card(
+            margin: EdgeInsets.zero,
+            child: SwitchListTile(
+              secondary: const Icon(Icons.terrain),
+              title: Text(
+                isEn
+                    ? 'Incline risers fitted (${manualPct.toStringAsFixed(1)}%)'
+                    : 'Podkładki podwyższające (${manualPct.toStringAsFixed(1)}%)',
+              ),
+              subtitle: Text(
+                tx(
+                  'Kalori ve tırmanış bu eğime göre hesaplanır',
+                  'Calories and elevation are calculated for this incline',
+                ),
+              ),
+              value: manualActive,
+              onChanged: (v) =>
+                  context.read<SettingsStore>().setManualIncline(active: v),
+            ),
+          ),
+        ] else if (supportsIncline) ...[
+          const SizedBox(height: 12),
+          AdjustControl(
+            label: tx('Eğim (%)', 'Incline (%)'),
+            value: targetIncline.toStringAsFixed(0),
+            onMinus: () => wc.nudgeIncline(-1),
+            onPlus: () => wc.nudgeIncline(1),
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 6,
+            alignment: WrapAlignment.center,
+            children: [
+              for (final inc in _inclinePresets)
+                ActionChip(
+                  label: Text('${inc.toStringAsFixed(0)}%'),
+                  onPressed: () => wc.setIncline(inc),
+                ),
+            ],
+          ),
+        ],
+      ],
+    );
+  }
 }
