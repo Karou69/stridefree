@@ -115,23 +115,40 @@ class SettingsScreen extends StatelessWidget {
               ),
             ),
           ]),
-          _Section(tx('Nabız bölgeleri', 'Heart-rate zones'), [
-            for (var z = 1; z <= 5; z++)
-              ListTile(
-                dense: true,
-                contentPadding: EdgeInsets.zero,
-                leading: CircleAvatar(
-                  radius: 8,
-                  backgroundColor: zoneColors[z],
-                ),
-                title: Text(
-                  tx('Bölge $z · ${zoneNames[z]}', 'Zone $z · ${zoneNames[z]}'),
-                ),
-                trailing: Text(
-                  '${(s.maxHr * (0.4 + z * 0.1)).round()}–${(s.maxHr * (0.5 + z * 0.1)).round()} bpm',
-                ),
-              ),
-          ]),
+                 _Section(isEn ? 'Heart-rate sensor' : 'Czujnik tętna', [
+         SwitchListTile(
+           contentPadding: EdgeInsets.zero,
+           title: Text(
+             isEn
+                 ? 'Show heart-rate sensor & zones'
+                 : 'Pokaż czujnik tętna i strefy pulsu',
+           ),
+           subtitle: Text(
+             isEn
+                 ? 'Turn off if you run without a Bluetooth heart-rate strap'
+                 : 'Wyłącz, jeśli biegasz bez pasa lub zegarka z nadawaniem tętna BLE',
+           ),
+           value: s.showHeartRate,
+           onChanged: s.setShowHeartRate,
+         ),
+         if (s.showHeartRate)
+           for (var z = 1; z <= 5; z++)
+             ListTile(
+               dense: true,
+               contentPadding: EdgeInsets.zero,
+               leading: CircleAvatar(
+                 radius: 8,
+                 backgroundColor: zoneColors[z],
+               ),
+               title: Text(
+                 tx('Bölge $z · ${zoneNames[z]}', 'Zone $z · ${zoneNames[z]}'),
+               ),
+               trailing: Text(
+                 '${(s.maxHr * (0.4 + z * 0.1)).round()}–${(s.maxHr * (0.5 + z * 0.1)).round()} bpm',
+               ),
+             ),
+       ]),
+          
           _Section(tx('Manuel eğim', 'Manual incline'), [
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
