@@ -10,7 +10,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <application
-        android:label="StrideFree"
+        android:label="Stride"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
         <activity
