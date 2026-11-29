@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -12,6 +13,14 @@ import 'state.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  SystemChrome.setSystemUIOverlayStyle(
+    const SystemUiOverlayStyle(
+      statusBarColor: Colors.transparent,
+      statusBarIconBrightness: Brightness.light,
+      systemNavigationBarColor: Color(0xFF000000),
+      systemNavigationBarIconBrightness: Brightness.light,
+    ),
+  );
   prefs = await SharedPreferences.getInstance();
 
   final settings = SettingsStore()..applyLanguage();
@@ -36,25 +45,68 @@ Future<void> main() async {
 class StrideFreeApp extends StatelessWidget {
   const StrideFreeApp({super.key});
 
+  static final ThemeData _amoledTheme = _buildAmoledTheme();
+
+  static ThemeData _buildAmoledTheme() {
+    final baseScheme = ColorScheme.fromSeed(
+      seedColor: const Color(0xFFB6F35C),
+      brightness: Brightness.dark,
+    );
+    final scheme = baseScheme.copyWith(
+      surface: const Color(0xFF000000),
+      surfaceContainerLowest: const Color(0xFF000000),
+      surfaceContainerLow: const Color(0xFF090909),
+      surfaceContainer: const Color(0xFF0E0E0E),
+      surfaceContainerHigh: const Color(0xFF151515),
+      surfaceContainerHighest: const Color(0xFF1D1D1D),
+    );
+
+    return ThemeData(
+      useMaterial3: true,
+      colorScheme: scheme,
+      scaffoldBackgroundColor: const Color(0xFF000000),
+      appBarTheme: const AppBarTheme(
+        backgroundColor: Color(0xFF000000),
+        surfaceTintColor: Colors.transparent,
+        elevation: 0,
+        scrolledUnderElevation: 0,
+      ),
+      navigationBarTheme: const NavigationBarThemeData(
+        backgroundColor: Color(0xFF000000),
+        surfaceTintColor: Colors.transparent,
+        elevation: 0,
+      ),
+      dialogTheme: DialogThemeData(
+        backgroundColor: const Color(0xFF0E0E0E),
+        surfaceTintColor: Colors.transparent,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(20),
+          side: const BorderSide(color: Color(0xFF1F1F1F), width: 1),
+        ),
+      ),
+      cardTheme: CardThemeData(
+        margin: const EdgeInsets.symmetric(vertical: 4),
+        color: const Color(0xFF0B0B0B),
+        surfaceTintColor: Colors.transparent,
+        elevation: 0,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(16),
+          side: const BorderSide(color: Color(0xFF1C1C1C), width: 1),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    // Dil değişince tüm ağaç yeniden kurulsun (metinler tx() ile anlık okunur).
     final lang = context.select<SettingsStore, String>((s) => s.language);
-    ThemeData theme(Brightness b) => ThemeData(
-      useMaterial3: true,
-      colorScheme: ColorScheme.fromSeed(
-        seedColor: const Color(0xFFB6F35C),
-        brightness: b,
-      ),
-      cardTheme: const CardThemeData(margin: EdgeInsets.symmetric(vertical: 4)),
-    );
     return MaterialApp(
       key: ValueKey(lang),
       title: 'StrideFree',
       locale: Locale(appLang.name),
       debugShowCheckedModeBanner: false,
-      theme: theme(Brightness.light),
-      darkTheme: theme(Brightness.dark),
+      theme: _amoledTheme,
+      darkTheme: _amoledTheme,
       themeMode: ThemeMode.dark,
       home: const RootNav(),
     );
@@ -68,7 +120,6 @@ class RootNav extends StatefulWidget {
 }
 
 class _RootNavState extends State<RootNav> {
-  // Dil değişince ağaç yeniden kurulur; seçili sekme korunsun diye static.
   static int index = 0;
 
   @override
@@ -77,7 +128,6 @@ class _RootNavState extends State<RootNav> {
     WidgetsBinding.instance.addPostFrameCallback((_) => _checkRecovery());
   }
 
-  /// Uygulama antrenman sırasında kapandıysa yarım kalan antrenmanı kurtar.
   Future<void> _checkRecovery() async {
     final wc = context.read<WorkoutController>();
     final s = wc.recoverable;
@@ -126,7 +176,9 @@ class _RootNavState extends State<RootNav> {
       ),
       bottomNavigationBar: NavigationBar(
         selectedIndex: index,
-        onDestinationSelected: (i) => setState(() => index = i),
+        onDestinationSelected: (i) {
+          if (i != index) setState(() => index = i);
+        },
         destinations: [
           NavigationDestination(
             icon: const Icon(Icons.directions_run),
