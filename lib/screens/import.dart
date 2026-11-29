@@ -1,7 +1,10 @@
 import 'dart:convert';
+import 'dart:io' show File;
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
@@ -10,6 +13,34 @@ import '../importer.dart';
 import '../l10n.dart';
 import '../models.dart';
 import '../state.dart';
+
+Future<ImportResult> _parseFileInIsolate(
+  String name,
+  String? path,
+  List<int>? fallbackBytes,
+  AppLang lang,
+) async {
+  langOverride = lang;
+  if (path != null) {
+    final file = File(path);
+    final raf = await file.open();
+    List<int> headBytes;
+    try {
+      headBytes = await raf.read(4096);
+    } finally {
+      await raf.close();
+    }
+    final head = utf8.decode(headBytes, allowMalformed: true);
+    if (head.contains('<HealthData') || head.contains('HKWorkoutActivityType')) {
+      return parseAppleHealthStream(
+        file.openRead().transform(const Utf8Decoder(allowMalformed: true)),
+      );
+    }
+    final bytes = await file.readAsBytes();
+    return parseImportFile(name, bytes);
+  }
+  return parseImportFile(name, fallbackBytes!);
+}
 
 Future<void> saveTextFile(
   BuildContext context,
@@ -25,19 +56,23 @@ Future<void> saveTextFile(
     );
     if (uri != null && context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(tx('\(fileName kaydedildi', '\)fileName saved'))),
+        SnackBar(content: Text(tx('Zapisano $fileName', '$fileName saved'))),
       );
     }
   } catch (e) {
     if (context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(tx('Kaydedilemedi: \(e', 'Could not save:\)e'))),
+        SnackBar(
+          content: Text(
+            tx('Nie udało się zapisać: $e', 'Could not save: $e'),
+          ),
+        ),
       );
     }
   }
 }
 
-const _aiPromptTemplate = '''
+const _aiPromptTemplatePl = '''
 Ułóż mi plan treningowy na bieżnię i wypisz go WYŁĄCZNIE w poniższym formacie tekstowym (bez dodatkowych komentarzy):
 PLAN: Nazwa treningu | Krótki opis celu treningu
 mm:ss | prędkość_kmh | nachylenie_procent
@@ -51,18 +86,32 @@ PLAN: Interwały Fat Burn | 25 min zmiennego tempa na spalanie tłuszczu
 
 Mój cel i poziom na ten trening to: ''';
 
+const _aiPromptTemplateEn = '''
+Create a treadmill workout plan for me and output it ONLY in the following plain text format (no extra commentary):
+PLAN: Workout Name | Short goal description
+mm:ss | speed_kmh | incline_percent
+
+Example:
+PLAN: Fat Burn Intervals | 25 min variable pace for fat burning
+05:00 | 5.0 | 0
+01:30 | 9.5 | 2
+02:00 | 5.5 | 0
+04:00 | 4.5 | 0
+
+My goal and fitness level for this workout: ''';
+
 WorkoutProgram? _parseAiPlanText(String raw) {
   final lines = raw
       .split('\n')
       .map((l) => l.trim())
-      .where((l) => l.isNotEmpty && !l.startsWith('```'))
+      .where((l) => l.isNotEmpty && !l.startsWith('\u0060\u0060\u0060'))
       .toList();
 
-  var name = isEn ? 'AI Workout Plan' : 'Plan treningowy AI';
+  var name = tx('Plan treningowy AI', 'AI Workout Plan');
   var desc = '';
   final segments = <Segment>[];
 
-  for (final line in lines) {
+  for (var line in lines) {
     if (line.toUpperCase().startsWith('PLAN:')) {
       final header = line.substring(5).trim();
       final parts = header.split('|');
@@ -75,24 +124,37 @@ WorkoutProgram? _parseAiPlanText(String raw) {
       continue;
     }
 
+    line = line.replaceFirst(RegExp(r'^(?:[-*•]+|\d+[.)])\s+'), '');
+
     final parts = line.split('|').map((e) => e.trim()).toList();
     if (parts.length < 2) continue;
 
     final timeParts = parts[0].split(':');
     int? sec;
-    if (timeParts.length == 2) {
+    if (timeParts.length == 3) {
+      final h = int.tryParse(timeParts[0]);
+      final m = int.tryParse(timeParts[1]);
+      final s = int.tryParse(timeParts[2]);
+      if (h != null && m != null && s != null) sec = h * 3600 + m * 60 + s;
+    } else if (timeParts.length == 2) {
       final m = int.tryParse(timeParts[0]);
       final s = int.tryParse(timeParts[1]);
       if (m != null && s != null) sec = m * 60 + s;
     } else if (timeParts.length == 1) {
-      final m = int.tryParse(timeParts[0]);
+      final m = int.tryParse(timeParts[0].replaceAll(RegExp(r'[^\d]'), ''));
       if (m != null) sec = m * 60;
     }
 
-    final speed = double.tryParse(parts[1].replaceAll(',', '.'));
-    final incline = parts.length >= 3
-        ? (double.tryParse(parts[2].replaceAll(',', '.').replaceAll('%', '')) ?? 0.0)
-        : 0.0;
+    final speedStr = parts[1]
+        .replaceAll(',', '.')
+        .replaceAll(RegExp(r'km/h|kmh|mph', caseSensitive: false), '')
+        .trim();
+    final speed = double.tryParse(speedStr);
+
+    final incStr = parts.length >= 3
+        ? parts[2].replaceAll(',', '.').replaceAll('%', '').trim()
+        : '0';
+    final incline = double.tryParse(incStr) ?? 0.0;
 
     if (sec != null && sec >= 10 && speed != null && speed >= 1.0 && speed <= 25.0) {
       segments.add(
@@ -113,6 +175,23 @@ WorkoutProgram? _parseAiPlanText(String raw) {
     segments: segments,
   );
 }
+
+String _plWorkoutsWord(int n) {
+  if (n == 1) return 'trening';
+  final m10 = n % 10;
+  final m100 = n % 100;
+  if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) return 'treningi';
+  return 'treningów';
+}
+
+String _plProgramsWord(int n) {
+  if (n == 1) return 'własny program';
+  final m10 = n % 10;
+  final m100 = n % 100;
+  if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) return 'własne programy';
+  return 'własnych programów';
+}
+
 class ImportScreen extends StatefulWidget {
   const ImportScreen({super.key});
 
@@ -124,12 +203,15 @@ class _ImportScreenState extends State<ImportScreen> {
   bool busy = false;
 
   Future<void> _copyAiPrompt() async {
-    await Clipboard.setData(const ClipboardData(text: _aiPromptTemplate));
+    await Clipboard.setData(
+      ClipboardData(text: isEn ? _aiPromptTemplateEn : _aiPromptTemplatePl),
+    );
     if (!mounted) return;
     _snack(
-      isEn
-          ? 'AI prompt copied! Paste it into any AI chat and add your goal.'
-          : 'Skopiowano prompt! Wklej go do czatu AI i dopisz swój cel treningu.',
+      tx(
+        'Skopiowano prompt! Wklej go do czatu AI i dopisz swój cel treningu.',
+        'AI prompt copied! Paste it into any AI chat and add your goal.',
+      ),
     );
   }
 
@@ -137,16 +219,17 @@ class _ImportScreenState extends State<ImportScreen> {
     final data = await Clipboard.getData(Clipboard.kTextPlain);
     final text = data?.text ?? '';
     if (text.trim().isEmpty) {
-      _snack(isEn ? 'Clipboard is empty.' : 'Schowek jest pusty.');
+      _snack(tx('Schowek jest pusty.', 'Clipboard is empty.'));
       return;
     }
 
     final program = _parseAiPlanText(text);
     if (program == null) {
       _snack(
-        isEn
-            ? 'No valid plan found in clipboard. Use the AI prompt first.'
-            : 'Nie rozpoznano planu w schowku. Użyj najpierw przycisku „Skopiuj prompt dla AI”.',
+        tx(
+          'Nie rozpoznano planu w schowku. Użyj najpierw przycisku „Skopiuj prompt dla AI”.',
+          'No valid plan found in clipboard. Use the AI prompt first.',
+        ),
       );
       return;
     }
@@ -154,9 +237,10 @@ class _ImportScreenState extends State<ImportScreen> {
     if (!mounted) return;
     context.read<ProgramStore>().upsert(program);
     _snack(
-      isEn
-          ? 'Added "${program.name}" (${program.segments.length} segments) to Programs!'
-          : 'Dodano „${program.name}” (${program.segments.length} etapów) do zakładki Programy!',
+      tx(
+        'Dodano „${program.name}” (${program.segments.length} etapów) do zakładki Programy!',
+        'Added "${program.name}" (${program.segments.length} segments) to Programs!',
+      ),
     );
   }
 
@@ -167,22 +251,41 @@ class _ImportScreenState extends State<ImportScreen> {
     );
     if (files.isEmpty) return;
     setState(() => busy = true);
+    final lang = appLang;
     final results = <ImportResult>[];
     final errors = <String>[];
     for (final f in files) {
+      final name = f.name;
+      final path = kIsWeb ? null : f.path;
       try {
-        final bytes = await f.xFile.readAsBytes();
-        results.add(parseImportFile(f.name, bytes));
+        if (!kIsWeb && path != null) {
+          results.add(
+            await Isolate.run(
+              () => _parseFileInIsolate(name, path, null, lang),
+            ),
+          );
+        } else {
+          final bytes = await f.xFile.readAsBytes();
+          if (!kIsWeb) {
+            results.add(
+              await Isolate.run(
+                () => _parseFileInIsolate(name, null, bytes, lang),
+              ),
+            );
+          } else {
+            results.add(parseImportFile(name, bytes));
+          }
+        }
       } catch (e) {
-        errors.add('${f.name}: ${e is FormatException ? e.message : e}');
+        errors.add('$name: ${e is FormatException ? e.message : e}');
       }
     }
-    setState(() => busy = false);
     if (!mounted) return;
+    setState(() => busy = false);
     if (results.isEmpty) {
       _snack(
         errors.isEmpty
-            ? tx('Dosya okunamadı.', 'Could not read the file.')
+            ? tx('Nie udało się odczytać pliku.', 'Could not read the file.')
             : errors.join('\n'),
       );
       return;
@@ -217,13 +320,9 @@ class _ImportScreenState extends State<ImportScreen> {
           final km = chosen.fold(0.0, (a, s) => a + s.distanceKm);
           final dates = chosen.map((s) => s.start).toList()..sort();
           String d(DateTime t) => '${t.day}.${t.month}.${t.year}';
+          final formats = results.map((r) => r.format).toSet().join(', ');
           return AlertDialog(
-            title: Text(
-              tx(
-                '${results.map((r) => r.format).toSet().join(', ')} içe aktar',
-                'Import ${results.map((r) => r.format).toSet().join(', ')}',
-              ),
-            ),
+            title: Text(tx('Import: $formats', 'Import $formats')),
             content: SingleChildScrollView(
               child: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -231,7 +330,7 @@ class _ImportScreenState extends State<ImportScreen> {
                 children: [
                   Text(
                     tx(
-                      '${chosen.length} koşu/yürüyüş · ${km.toStringAsFixed(1)} km'
+                      '${chosen.length} ${_plWorkoutsWord(chosen.length)} · ${km.toStringAsFixed(1)} km'
                           '${dates.isEmpty ? '' : '\n${d(dates.first)} – ${d(dates.last)}'}',
                       '${chosen.length} runs/walks · ${km.toStringAsFixed(1)} km'
                           '${dates.isEmpty ? '' : '\n${d(dates.first)} – ${d(dates.last)}'}',
@@ -240,16 +339,16 @@ class _ImportScreenState extends State<ImportScreen> {
                   if (programs.isNotEmpty)
                     Text(
                       tx(
-                        '${programs.length} özel program',
+                        '${programs.length} ${_plProgramsWord(programs.length)}',
                         '${programs.length} custom ${programs.length == 1 ? 'program' : 'programs'}',
                       ),
                     ),
                   if (settings != null)
-                    Text(tx('Profil ayarları', 'Profile settings')),
+                    Text(tx('Ustawienia profilu', 'Profile settings')),
                   if (sources.length > 1) ...[
                     const SizedBox(height: 12),
                     Text(
-                      tx('Kaynak uygulamalar:', 'Source apps:'),
+                      tx('Aplikacje źródłowe:', 'Source apps:'),
                       style: const TextStyle(fontWeight: FontWeight.w600),
                     ),
                     for (final e in sources.entries)
@@ -269,7 +368,7 @@ class _ImportScreenState extends State<ImportScreen> {
                     const SizedBox(height: 12),
                     Text(
                       tx(
-                        'Okunamayan: ${errors.join(', ')}',
+                        'Nieczytelne: ${errors.join(', ')}',
                         'Unreadable: ${errors.join(', ')}',
                       ),
                       style: TextStyle(color: Theme.of(c).colorScheme.error),
@@ -278,7 +377,7 @@ class _ImportScreenState extends State<ImportScreen> {
                   const SizedBox(height: 8),
                   Text(
                     tx(
-                      'Zaten kayıtlı olan antrenmanlar atlanır.',
+                      'Już zapisane treningi zostaną pominięte.',
                       'Workouts already saved will be skipped.',
                     ),
                     style: TextStyle(
@@ -292,14 +391,14 @@ class _ImportScreenState extends State<ImportScreen> {
             actions: [
               TextButton(
                 onPressed: () => Navigator.pop(c, false),
-                child: Text(tx('Vazgeç', 'Cancel')),
+                child: Text(tx('Anuluj', 'Cancel')),
               ),
               FilledButton(
                 onPressed:
                     chosen.isEmpty && programs.isEmpty && settings == null
                     ? null
                     : () => Navigator.pop(c, true),
-                child: Text(tx('İçe aktar', 'Import')),
+                child: Text(tx('Importuj', 'Import')),
               ),
             ],
           );
@@ -308,21 +407,23 @@ class _ImportScreenState extends State<ImportScreen> {
     );
     if (ok != true || !mounted) return;
 
-    final chosen = all.where(
-      (s) => sources.isEmpty || selected.contains(s.source),
-    );
+    final chosen = all
+        .where((s) => sources.isEmpty || selected.contains(s.source))
+        .toList();
     final added = context.read<HistoryStore>().importMany(chosen);
     final pAdded = context.read<ProgramStore>().importMany(programs);
     if (settings != null) context.read<SettingsStore>().restore(settings);
+    final skipped = chosen.length - added;
     _snack(
       tx(
-        '$added antrenman${pAdded > 0 ? ', $pAdded program' : ''} eklendi'
-            '${chosen.length - added > 0 ? ' (${chosen.length - added} tekrar atlandı)' : ''}.',
+        'Dodano: $added ${_plWorkoutsWord(added)}${pAdded > 0 ? ', $pAdded ${_plProgramsWord(pAdded)}' : ''}'
+            '${skipped > 0 ? ' (pominięto duplikaty: $skipped)' : ''}.',
         '$added ${added == 1 ? 'workout' : 'workouts'}${pAdded > 0 ? ', $pAdded ${pAdded == 1 ? 'program' : 'programs'}' : ''} added'
-            '${chosen.length - added > 0 ? ' (${chosen.length - added} duplicates skipped)' : ''}.',
+            '${skipped > 0 ? ' ($skipped duplicates skipped)' : ''}.',
       ),
     );
   }
+
   void _backup() {
     final json = buildBackup(
       sessions: context.read<HistoryStore>().sessions,
@@ -332,7 +433,7 @@ class _ImportScreenState extends State<ImportScreen> {
     final n = DateTime.now();
     saveTextFile(
       context,
-      'stridefree-${tx('yedek', 'backup')}-${n.year}-${n.month.toString().padLeft(2, '0')}-${n.day.toString().padLeft(2, '0')}.json',
+      'stridefree-${tx('kopia', 'backup')}-${n.year}-${n.month.toString().padLeft(2, '0')}-${n.day.toString().padLeft(2, '0')}.json',
       json,
       'application/json',
     );
@@ -352,7 +453,7 @@ class _ImportScreenState extends State<ImportScreen> {
     );
 
     return Scaffold(
-      appBar: AppBar(title: Text(tx('Verileri aktar', 'Transfer data'))),
+      appBar: AppBar(title: Text(tx('Przenoszenie danych', 'Transfer data'))),
       body: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 700),
@@ -370,16 +471,17 @@ class _ImportScreenState extends State<ImportScreen> {
                           Icon(Icons.auto_awesome, color: cs.primary),
                           const SizedBox(width: 8),
                           Text(
-                            isEn ? 'AI Workout Generator' : 'Plan treningowy od AI',
+                            tx('Plan treningowy od AI', 'AI Workout Generator'),
                             style: Theme.of(context).textTheme.titleLarge,
                           ),
                         ],
                       ),
                       const SizedBox(height: 6),
                       Text(
-                        isEn
-                            ? '1. Copy the instruction for AI and paste it into any AI chat.\n2. Copy the generated plan and tap "Paste plan from clipboard".'
-                            : '1. Skopiuj instrukcję dla AI i wklej ją do dowolnego czatu AI.\n2. Skopiuj wygenerowany plan i kliknij „Wklej plan ze schowka”.',
+                        tx(
+                          '1. Skopiuj instrukcję dla AI i wklej ją do dowolnego czatu AI.\n2. Skopiuj wygenerowany plan i kliknij „Wklej plan ze schowka”.',
+                          '1. Copy the instruction for AI and paste it into any AI chat.\n2. Copy the generated plan and tap "Paste plan from clipboard".',
+                        ),
                         style: TextStyle(color: cs.onSurfaceVariant),
                       ),
                       const SizedBox(height: 12),
@@ -389,7 +491,7 @@ class _ImportScreenState extends State<ImportScreen> {
                             child: OutlinedButton.icon(
                               icon: const Icon(Icons.copy),
                               label: Text(
-                                isEn ? 'Copy AI prompt' : 'Skopiuj prompt dla AI',
+                                tx('Skopiuj prompt dla AI', 'Copy AI prompt'),
                               ),
                               onPressed: _copyAiPrompt,
                             ),
@@ -399,7 +501,7 @@ class _ImportScreenState extends State<ImportScreen> {
                             child: FilledButton.icon(
                               icon: const Icon(Icons.content_paste_go),
                               label: Text(
-                                isEn ? 'Paste plan' : 'Wklej plan ze schowka',
+                                tx('Wklej plan ze schowka', 'Paste plan'),
                               ),
                               onPressed: _importFromClipboard,
                             ),
@@ -419,7 +521,7 @@ class _ImportScreenState extends State<ImportScreen> {
                     children: [
                       Text(
                         tx(
-                          'Başka uygulamadan aktar',
+                          'Importuj z innej aplikacji',
                           'Import from another app',
                         ),
                         style: Theme.of(context).textTheme.titleLarge,
@@ -427,7 +529,7 @@ class _ImportScreenState extends State<ImportScreen> {
                       const SizedBox(height: 4),
                       Text(
                         tx(
-                          'Strava, Apple Sağlık veya dosyalardaki eski koşularınızı tek seferde geçmişinize ekleyin:',
+                          'Dodaj swoje dotychczasowe biegi ze Stravy, Apple Health lub plików do historii za jednym razem:',
                           'Add your past runs from Strava, Apple Health or files to your history in one go:',
                         ),
                         style: TextStyle(color: cs.onSurfaceVariant),
@@ -435,40 +537,36 @@ class _ImportScreenState extends State<ImportScreen> {
                       const SizedBox(height: 8),
                       step(
                         Icons.directions_run,
-                        tx('Strava üzerinden', 'From Strava'),
+                        tx('Ze Stravy', 'From Strava'),
                         tx(
-                          'strava.com → Ayarlar → Hesabım → "Hesabınızı indirin". '
-                              'Gelen zip içindeki activities.csv dosyasını seçin.',
-                          'strava.com → Settings → My Account → "Download or Delete Your Account". '
-                              'Pick the activities.csv file from the zip you receive.',
+                          'strava.com → Ustawienia → Moje konto → „Pobierz lub usuń swoje konto”. Wybierz plik activities.csv z pobranego archiwum zip.',
+                          'strava.com → Settings → My Account → "Download or Delete Your Account". Pick the activities.csv file from the zip you receive.',
                         ),
                       ),
                       step(
                         Icons.favorite,
                         tx(
-                          'Apple Sağlık üzerinden (iPhone)',
+                          'Z Apple Health (iPhone)',
                           'From Apple Health (iPhone)',
                         ),
                         tx(
-                          'Sağlık → profil resmi → "Tüm sağlık verilerini dışa aktar". '
-                              'export.zip içindeki export.xml dosyasını seçin; hangi uygulamanın kayıtlarının alınacağını seçebilirsiniz.',
-                          'Health → profile picture → "Export All Health Data". '
-                              'Pick export.xml from export.zip; you can choose which apps\' records to import.',
+                          'Zdrowie → zdjęcie profilowe → „Eksportuj wszystkie dane zdrowotne”. Wybierz export.xml z archiwum export.zip; możesz wybrać aplikacje do zaimportowania.',
+                          'Health → profile picture → "Export All Health Data". Pick export.xml from export.zip; you can choose which apps\' records to import.',
                         ),
                       ),
                       step(
                         Icons.description,
-                        tx('TCX / GPX dosyaları', 'TCX / GPX files'),
+                        tx('Pliki TCX / GPX', 'TCX / GPX files'),
                         tx(
-                          'Garmin, Zwift, Strava vb. uygulamalardan dışa aktarılan dosyalar.',
+                          'Pliki wyeksportowane z aplikacji Garmin, Zwift, Strava i podobnych.',
                           'Files exported from Garmin, Zwift, Strava and similar apps.',
                         ),
                       ),
                       step(
                         Icons.table_chart,
-                        tx('Elle tablo (CSV)', 'Manual spreadsheet (CSV)'),
+                        tx('Własny arkusz (CSV)', 'Manual spreadsheet (CSV)'),
                         tx(
-                          'Sütunlar: tarih, süre, mesafe, kalori (ör. "05.11.2025 07:30, 32:10, 5.2, 310").',
+                          'Kolumny: data, czas trwania, dystans, kalorie (np. „05.11.2025 07:30, 32:10, 5.2, 310”).',
                           'Columns: date, duration, distance, calories (e.g. "05.11.2025 07:30, 32:10, 5.2, 310").',
                         ),
                       ),
@@ -489,7 +587,7 @@ class _ImportScreenState extends State<ImportScreen> {
                             padding: const EdgeInsets.all(12),
                             child: Text(
                               tx(
-                                'Dosya seç ve içe aktar',
+                                'Wybierz plik i zaimportuj',
                                 'Choose file and import',
                               ),
                             ),
@@ -509,24 +607,24 @@ class _ImportScreenState extends State<ImportScreen> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        tx('Yedekleme', 'Backup'),
+                        tx('Kopia zapasowa', 'Backup'),
                         style: Theme.of(context).textTheme.titleLarge,
                       ),
                       const SizedBox(height: 4),
                       Text(
                         tx(
-                          'Verileriniz yalnızca bu cihazda durur. Telefon değiştirirken yedek alın, '
-                              'yeni cihazda yukarıdaki "Dosya seç" ile geri yükleyin.',
-                          'Your data stays only on this device. Make a backup when switching phones '
-                              'and restore it on the new device with "Choose file" above.',
+                          'Twoje dane pozostają wyłącznie na tym urządzeniu. Utwórz kopię zapasową przy zmianie telefonu i przywróć ją na nowym urządzeniu przyciskiem „Wybierz plik” powyżej.',
+                          'Your data stays only on this device. Make a backup when switching phones and restore it on the new device with "Choose file" above.',
                         ),
                         style: TextStyle(color: cs.onSurfaceVariant),
                       ),
                       const SizedBox(height: 12),
                       OutlinedButton.icon(
                         icon: const Icon(Icons.save_alt),
-                        label: Text(tx('Yedek al (.json)', 'Back up (.json)')),
-                                                onPressed: _backup,
+                        label: Text(
+                          tx('Utwórz kopię (.json)', 'Back up (.json)'),
+                        ),
+                        onPressed: _backup,
                       ),
                     ],
                   ),
