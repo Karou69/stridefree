@@ -334,7 +334,7 @@ class FtmsTreadmill extends Treadmill {
 
   @override
   Future<void> setSpeed(double kmh) {
-    final v = (kmh.clamp(minSpeed, maxSpeed) * 100).round();
+    final v = (kmh.clamp(minSpeed, 25.0) * 100).round();
     return _write([0x02, v & 0xFF, (v >> 8) & 0xFF]);
   }
 
@@ -429,7 +429,7 @@ class SimulatedTreadmill extends Treadmill {
 
   @override
   Future<void> setSpeed(double kmh) async =>
-      _target = kmh.clamp(minSpeed, maxSpeed);
+      _target = kmh.clamp(minSpeed, 25.0);
   @override
   Future<void> setIncline(double pct) async =>
       _targetIncline = pct.clamp(minIncline, maxIncline);
