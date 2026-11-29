@@ -21,6 +21,9 @@ late SharedPreferences prefs;
 String _encodeHistoryJson(List<WorkoutSession> list) =>
     jsonEncode(list.map((s) => s.toJson()).toList());
 
+Future<String> _encodeHistoryInIsolate(List<WorkoutSession> snapshot) =>
+    Isolate.run(() => _encodeHistoryJson(snapshot));
+
 // ---------------------------------------------------------------------------
 class SettingsStore extends ChangeNotifier {
   double weightKg = prefs.getDouble('weight') ?? 75;
@@ -252,7 +255,7 @@ class HistoryStore extends ChangeNotifier {
         _saveQueued = false;
         final snapshot = List<WorkoutSession>.of(sessions);
         final encoded = (!kIsWeb && snapshot.length >= 20)
-            ? await Isolate.run(() => _encodeHistoryJson(snapshot))
+            ? await _encodeHistoryInIsolate(snapshot)
             : _encodeHistoryJson(snapshot);
         await prefs.setString('history', encoded);
       } while (_saveQueued);
