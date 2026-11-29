@@ -1,4 +1,4 @@
-// Ortak görsel bileşenler: metrik kutuları, artı/eksi kontrol, grafikler.
+// Wspólne komponenty interfejsu: kafelki metryk, sterowanie +/-, wykresy.
 import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
 
@@ -6,12 +6,12 @@ import 'l10n.dart';
 import 'models.dart';
 
 const zoneColors = [
-  Color(0xFF616161), // veri yok
-  Color(0xFF64B5F6), // 1 ısınma
-  Color(0xFF4DB6AC), // 2 yağ yakımı
-  Color(0xFFFFD54F), // 3 aerobik
-  Color(0xFFFF8A65), // 4 anaerobik
-  Color(0xFFE57373), // 5 maksimum
+  Color(0xFF616161), // brak danych
+  Color(0xFF64B5F6), // 1 rozgrzewka
+  Color(0xFF4DB6AC), // 2 spalanie tłuszczu
+  Color(0xFFFFD54F), // 3 aerobowa
+  Color(0xFFFF8A65), // 4 anaerobowa
+  Color(0xFFE57373), // 5 maksymalna
 ];
 
 const List<String> _plZoneNames = [
@@ -186,12 +186,14 @@ class AdjustControl extends StatelessWidget {
 class ProgramChart extends StatelessWidget {
   final WorkoutProgram program;
   final int? elapsedSec;
+  final int? selectedIndex;
   final double height;
 
   const ProgramChart({
     super.key,
     required this.program,
     this.elapsedSec,
+    this.selectedIndex,
     this.height = 70,
   });
 
@@ -206,6 +208,7 @@ class ProgramChart extends StatelessWidget {
           painter: _ProgramPainter(
             program,
             elapsedSec,
+            selectedIndex,
             cs.primary,
             cs.tertiary,
             cs.onSurface.withValues(alpha: 0.15),
@@ -215,11 +218,21 @@ class ProgramChart extends StatelessWidget {
     );
   }
 }
+
 class _ProgramPainter extends CustomPainter {
   final WorkoutProgram p;
   final int? elapsed;
+  final int? selectedIndex;
   final Color active, incline, idle;
-  _ProgramPainter(this.p, this.elapsed, this.active, this.incline, this.idle);
+
+  _ProgramPainter(
+    this.p,
+    this.elapsed,
+    this.selectedIndex,
+    this.active,
+    this.incline,
+    this.idle,
+  );
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -227,18 +240,27 @@ class _ProgramPainter extends CustomPainter {
     if (total == 0) return;
     final maxS = p.maxSpeed <= 0 ? 1 : p.maxSpeed;
     var x = 0.0, t = 0;
-    for (final s in p.segments) {
+    for (var i = 0; i < p.segments.length; i++) {
+      final s = p.segments[i];
       final w = size.width * s.durationSec / total;
       final h = size.height * (0.15 + 0.85 * s.speed / maxS);
       final done = elapsed != null && t + s.durationSec <= elapsed!;
       final current =
           elapsed != null && elapsed! >= t && elapsed! < t + s.durationSec;
-      final paint = Paint()
-        ..color = current
+
+      final Color barColor;
+      if (selectedIndex != null) {
+        barColor = i == selectedIndex
+            ? active
+            : active.withValues(alpha: 0.3);
+      } else {
+        barColor = current
             ? active
             : done
             ? active.withValues(alpha: 0.45)
             : (elapsed == null ? active.withValues(alpha: 0.75) : idle);
+      }
+
       canvas.drawRRect(
         RRect.fromRectAndRadius(
           Rect.fromLTWH(
@@ -249,7 +271,7 @@ class _ProgramPainter extends CustomPainter {
           ),
           const Radius.circular(2),
         ),
-        paint,
+        Paint()..color = barColor,
       );
       if (s.incline > 0) {
         const ih = 3.0;
@@ -283,7 +305,9 @@ class _ProgramPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _ProgramPainter old) =>
-      old.elapsed != elapsed || old.p != p;
+      old.elapsed != elapsed ||
+      old.selectedIndex != selectedIndex ||
+      old.p != p;
 }
 
 List<FlSpot> _downsample(List<double> v, int maxPoints) {
@@ -326,7 +350,7 @@ class SampleLineChart extends StatelessWidget {
         height: 160,
         child: Center(
           child: Text(
-            tx('Grafik için yeterli veri yok', 'Not enough data for a chart'),
+            tx('Za mało danych na wykres', 'Not enough data for a chart'),
             style: TextStyle(color: cs.onSurfaceVariant),
           ),
         ),
@@ -380,9 +404,9 @@ class SampleLineChart extends StatelessWidget {
                   ),
                   getTitlesWidget: (v, m) => Text(
                     values.length * 5 < 180
-                        ? tx('${(v * 5).round()}sn', '${(v * 5).round()}s')
+                        ? tx('${(v * 5).round()} s', '${(v * 5).round()}s')
                         : tx(
-                            '${(v * 5 / 60).round()}dk',
+                            '${(v * 5 / 60).round()} min',
                             '${(v * 5 / 60).round()}min',
                           ),
                     style: TextStyle(fontSize: 10, color: cs.onSurfaceVariant),
@@ -429,7 +453,7 @@ double _niceStep(double x) {
   while (mag * 10 <= x) {
     mag *= 10;
   }
-  for (final m in [ 1, 2, 5, 10 ]) {
+  for (final m in [1, 2, 5, 10]) {
     if (m * mag >= x) return m * mag;
   }
   return 10 * mag;
@@ -501,6 +525,8 @@ class PeriodBarChart extends StatelessWidget {
                         if (!show) return const SizedBox();
                         return Text(
                           labels[i],
+                          maxLines: 1,
+                          softWrap: false,
                           style: TextStyle(
                             fontSize: 10,
                             fontWeight: i == highlight
@@ -520,27 +546,27 @@ class PeriodBarChart extends StatelessWidget {
                     BarChartGroupData(
                       x: i,
                       barRods: [
-BarChartRodData(
-toY: values[i],
-width: barW,
-color: i == highlight
-? cs.primary
-: cs.primary.withValues(alpha: 0.55),
-borderRadius: BorderRadius.circular(barW / 3),
-backDrawRodData: BackgroundBarChartRodData(
-show: true,
-toY: top,
-color: cs.surfaceContainerHighest,
-),
-),
-],
-),
-],
-),
-),
-);
-},
-),
-);
-}
+                        BarChartRodData(
+                          toY: values[i],
+                          width: barW,
+                          color: i == highlight
+                              ? cs.primary
+                              : cs.primary.withValues(alpha: 0.55),
+                          borderRadius: BorderRadius.circular(barW / 3),
+                          backDrawRodData: BackgroundBarChartRodData(
+                            show: true,
+                            toY: top,
+                            color: cs.surfaceContainerHighest,
+                          ),
+                        ),
+                      ],
+                    ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
 }
