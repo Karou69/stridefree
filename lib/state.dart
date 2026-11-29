@@ -2,6 +2,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:isolate';
+import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -31,9 +32,19 @@ class SettingsStore extends ChangeNotifier {
   bool fitshowMiles = prefs.getBool('fsMiles') ?? false;
   bool preferFitShow = prefs.getBool('fsPrefer') ?? false;
   bool showHeartRate = prefs.getBool('showHr') ?? true;
+  bool smoothSpeedRamp = prefs.getBool('smoothRamp') ?? true;
+  bool naturalSpeedVariation = prefs.getBool('natVar') ?? true;
 
   void setShowHeartRate(bool v) {
     prefs.setBool('showHr', showHeartRate = v);
+    notifyListeners();
+  }
+
+  void setNaturalSpeed({bool? ramp, bool? variation}) {
+    if (ramp != null) prefs.setBool('smoothRamp', smoothSpeedRamp = ramp);
+    if (variation != null) {
+      prefs.setBool('natVar', naturalSpeedVariation = variation);
+    }
     notifyListeners();
   }
 
@@ -92,11 +103,17 @@ class SettingsStore extends ChangeNotifier {
     'weeklyGoal': weeklyGoalKm,
     'manIncEnabled': manualInclineEnabled,
     'manIncPct': manualInclinePct,
+    'smoothRamp': smoothSpeedRamp,
+    'natVar': naturalSpeedVariation,
   };
 
   void restore(Map<String, dynamic> j) {
     double? d(String k) => (j[k] as num?)?.toDouble();
     setManualIncline(enabled: j['manIncEnabled'] as bool?, pct: d('manIncPct'));
+    setNaturalSpeed(
+      ramp: j['smoothRamp'] as bool?,
+      variation: j['natVar'] as bool?,
+    );
     update(
       weight: d('weight'),
       height: d('height'),
@@ -558,6 +575,7 @@ class WorkoutController extends ChangeNotifier {
   final SettingsStore settings;
   final HistoryStore history;
   late final AppLifecycleListener _lifecycle;
+  final _rnd = Random();
 
   WorkoutController(this.dev, this.settings, this.history) {
     _lifecycle = AppLifecycleListener(
@@ -586,6 +604,12 @@ class WorkoutController extends ChangeNotifier {
   final List<int> hrSamples = [];
   double _hrSum = 0, _hrWeight = 0;
   int _maxHr = 0;
+
+  // Płynne przyspieszanie i naturalne wahania prędkości
+  double _commandedSpeed = 0;
+  double _lastSentSpeed = -1;
+  double _variationOffset = 0;
+  int _nextVariationIn = 10;
 
   bool pausedByDisconnect = false;
 
@@ -677,7 +701,6 @@ class WorkoutController extends ChangeNotifier {
     state = RunState.countdown;
     countdown = 3;
     notifyListeners();
-    // Wyślij start do bieżni od razu, żeby odliczała 3..2..1 równocześnie z aplikacją
     unawaited(t.start());
     _timer = Timer.periodic(const Duration(seconds: 1), (_) async {
       if (state != RunState.countdown) return;
@@ -700,6 +723,10 @@ class WorkoutController extends ChangeNotifier {
     maxSpeed = 0;
     targetSpeed = 0;
     targetIncline = 0;
+    _commandedSpeed = 0;
+    _lastSentSpeed = -1;
+    _variationOffset = 0;
+    _nextVariationIn = 10;
     segmentIndex = -1;
     speedSamples.clear();
     hrSamples.clear();
@@ -733,11 +760,21 @@ class WorkoutController extends ChangeNotifier {
     _lastDataAt = _startTime;
     state = RunState.running;
     dev.keepAlive = true;
+
+    final minS = t.minSpeed;
+    _commandedSpeed = (dev.last.speedKmh ?? minS).clamp(minS, t.maxSpeed);
+    _lastSentSpeed = -1;
+    _variationOffset = 0;
+    _nextVariationIn = 8 + _rnd.nextInt(6);
+
     WorkoutBackground.start(title, tx('Trening rozpoczęty', 'Workout started'));
     if (program != null) {
       _applySegment(0);
     } else {
       await setSpeed(3.0);
+    }
+    if (settings.smoothSpeedRamp) {
+      _stepSpeed(1.0);
     }
     _dataSub = dev.data.listen(_onData);
     _timer = Timer.periodic(const Duration(seconds: 1), (_) => _tick());
@@ -875,7 +912,66 @@ class WorkoutController extends ChangeNotifier {
         return;
       }
     }
+
+    _stepSpeed(dt > 0 ? dt : 1.0);
     notifyListeners();
+  }
+
+  (double, double) _speedBounds(Treadmill? t) {
+    final minS = t?.minSpeed ?? 1.0;
+    final limit = settings.speedLimit;
+    final rawMax = t == null ? limit : (t.maxSpeed < limit ? t.maxSpeed : limit);
+    final maxS = rawMax < minS ? minS : rawMax;
+    return (minS, maxS);
+  }
+
+  void _stepSpeed(double dt) {
+    final t = dev.treadmill;
+    if (t == null || targetSpeed <= 0) return;
+    final (minS, maxS) = _speedBounds(t);
+
+    if (settings.naturalSpeedVariation && targetSpeed >= 2.5) {
+      final diffToBase = (targetSpeed - _commandedSpeed).abs();
+      if (diffToBase <= 0.45) {
+        _nextVariationIn--;
+        if (_nextVariationIn <= 0) {
+          _nextVariationIn = 8 + _rnd.nextInt(7);
+          final maxVar = (targetSpeed * 0.04).clamp(0.1, 0.4);
+          final pull = -_variationOffset * 0.4;
+          final step = (_rnd.nextDouble() * 0.3 - 0.15) + pull;
+          _variationOffset = double.parse(
+            (_variationOffset + step).clamp(-maxVar, maxVar).toStringAsFixed(1),
+          );
+        }
+      } else {
+        _variationOffset = 0;
+      }
+    } else {
+      _variationOffset = 0;
+    }
+
+    final goal = (targetSpeed + _variationOffset).clamp(minS, maxS);
+
+    double next;
+    if (!settings.smoothSpeedRamp) {
+      next = goal;
+    } else {
+      final maxStep = (0.6 * dt).clamp(0.1, 1.2);
+      final delta = goal - _commandedSpeed;
+      if (delta.abs() <= maxStep) {
+        next = goal;
+      } else {
+        next = _commandedSpeed + maxStep * delta.sign;
+      }
+    }
+
+    next = double.parse(next.clamp(minS, maxS).toStringAsFixed(1));
+    _commandedSpeed = next;
+
+    if ((next - _lastSentSpeed).abs() >= 0.09) {
+      _lastSentSpeed = next;
+      unawaited(t.setSpeed(next));
+    }
   }
 
   void _pauseClock() {
@@ -917,12 +1013,15 @@ class WorkoutController extends ChangeNotifier {
 
   Future<void> setSpeed(double kmh) async {
     final t = dev.treadmill;
-    final minS = t?.minSpeed ?? 1.0;
-    final limit = settings.speedLimit;
-    final rawMax = t == null ? limit : (t.maxSpeed < limit ? t.maxSpeed : limit);
-    final maxS = rawMax < minS ? minS : rawMax;
+    final (minS, maxS) = _speedBounds(t);
     targetSpeed = double.parse(kmh.clamp(minS, maxS).toStringAsFixed(1));
-    await t?.setSpeed(targetSpeed);
+    if (!settings.smoothSpeedRamp) {
+      _commandedSpeed = targetSpeed;
+      _lastSentSpeed = targetSpeed;
+      await t?.setSpeed(targetSpeed);
+    } else if (_commandedSpeed <= 0 && state == RunState.running) {
+      _commandedSpeed = (dev.last.speedKmh ?? minS).clamp(minS, maxS);
+    }
     notifyListeners();
   }
 
@@ -965,7 +1064,14 @@ class WorkoutController extends ChangeNotifier {
       _resumeClock();
       state = RunState.running;
       await t.start();
-      if (targetSpeed > 0) await t.setSpeed(targetSpeed);
+      if (settings.smoothSpeedRamp) {
+        _commandedSpeed = t.minSpeed;
+        _lastSentSpeed = -1;
+        _variationOffset = 0;
+        _stepSpeed(1.0);
+      } else if (targetSpeed > 0) {
+        await t.setSpeed(targetSpeed);
+      }
       if (!settings.manualInclineEnabled && t.supportsIncline) {
         await t.setIncline(targetIncline);
       }
@@ -1016,7 +1122,6 @@ class WorkoutController extends ChangeNotifier {
     _timer?.cancel();
     _dataSub?.cancel();
     dev.keepAlive = false;
-    // Zatrzymujemy bieżnię zawsze (również przy anulowaniu w trakcie odliczania 3..2..1)
     dev.treadmill?.stop();
     WakelockPlus.disable().catchError((_) {});
     WorkoutBackground.stop();
@@ -1030,6 +1135,9 @@ class WorkoutController extends ChangeNotifier {
     state = RunState.idle;
     targetSpeed = 0;
     targetIncline = 0;
+    _commandedSpeed = 0;
+    _lastSentSpeed = -1;
+    _variationOffset = 0;
     pausedByDisconnect = false;
     notifyListeners();
     return s;
