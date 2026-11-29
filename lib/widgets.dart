@@ -429,7 +429,7 @@ double _niceStep(double x) {
   while (mag * 10 <= x) {
     mag *= 10;
   }
-  for (final m in) {
+  for (final m in [ 1, 2, 5, 10 ]) {
     if (m * mag >= x) return m * mag;
   }
   return 10 * mag;
