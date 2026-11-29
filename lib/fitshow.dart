@@ -108,16 +108,20 @@ FitShowStatus? parseFitShowStatus(List<int> p, {double speedFactor = 1}) {
     heartRate: p[12],
   );
 }
+
 class FitShowTreadmill extends Treadmill {
   final BluetoothDevice device;
   final double speedFactor;
   late BluetoothCharacteristic _tx;
   late BluetoothCharacteristic _rx;
   late bool _withoutResponse;
+
   final _data = StreamController<TreadmillData>.broadcast();
   final _conn = StreamController<bool>.broadcast();
   final List<StreamSubscription> _subs = [];
   final Queue<List<int>> _queue = Queue();
+  final List<int> _rxBuffer = [];
+
   Timer? _pollTimer;
   bool _writing = false;
   bool _disposed = false;
@@ -133,8 +137,10 @@ class FitShowTreadmill extends Treadmill {
   String get name => device.platformName.isNotEmpty
       ? device.platformName
       : tx('FitShow bandı', 'FitShow treadmill');
+
   @override
   Stream<TreadmillData> get data => _data.stream;
+
   @override
   Stream<bool> get connection => _conn.stream;
 
@@ -154,6 +160,7 @@ class FitShowTreadmill extends Treadmill {
       if (tx != null && rx != null) break;
     }
     if (tx == null || rx == null) return null;
+
     final t = FitShowTreadmill._(device, miles ? 1.60934 : 1);
     t._tx = tx;
     t._rx = rx;
@@ -175,10 +182,14 @@ class FitShowTreadmill extends Treadmill {
         }
         if (s == BluetoothConnectionState.disconnected) {
           _pollTimer?.cancel();
+          _queue.clear();
+          _rxBuffer.clear();
+          _writing = false;
         }
       }),
     );
-    _subs.add(_rx.onValueReceived.listen(_onPacket));
+
+    _subs.add(_rx.onValueReceived.listen(_onRawBytes));
     await _rx.setNotifyValue(true);
 
     final now = DateTime.now();
@@ -236,9 +247,6 @@ class FitShowTreadmill extends Treadmill {
       debugPrint('FitShow yazma hatası: $e');
     } finally {
       _writing = false;
-      if (_queue.isNotEmpty && !_disposed) {
-        unawaited(_drainQueue());
-      }
     }
   }
 
@@ -257,10 +265,44 @@ class FitShowTreadmill extends Treadmill {
     }
   }
 
+  /// Składa podzielone pakiety BLE między bajtem startu (0x02) a stopu (0x03)
+  void _onRawBytes(List<int> raw) {
+    if (_disposed || raw.isEmpty) return;
+    _rxBuffer.addAll(raw);
+
+    // Zabezpieczenie przed przepełnieniem bufora śmieciami
+    if (_rxBuffer.length > 128) {
+      _rxBuffer.clear();
+      return;
+    }
+
+    while (_rxBuffer.isNotEmpty) {
+      final startIdx = _rxBuffer.indexOf(0x02);
+      if (startIdx == -1) {
+        _rxBuffer.clear();
+        return;
+      }
+      if (startIdx > 0) {
+        _rxBuffer.removeRange(0, startIdx);
+      }
+
+      final endIdx = _rxBuffer.indexOf(0x03, 1);
+      if (endIdx == -1) {
+        // Czekamy na resztę ramki w kolejnym powiadomieniu BLE
+        return;
+      }
+
+      final frame = _rxBuffer.sublist(0, endIdx + 1);
+      _rxBuffer.removeRange(0, endIdx + 1);
+      _onPacket(frame);
+    }
+  }
+
   void _onPacket(List<int> raw) {
     if (_disposed) return;
     final p = fsUnframe(raw);
     if (p == null || p.length < 2) return;
+
     if (p[0] == fsInfo) {
       if (p[1] == fsInfoSpeed && p.length >= 4) {
         maxSpeed = p[2] / 10 * speedFactor;
@@ -274,13 +316,16 @@ class FitShowTreadmill extends Treadmill {
       }
       return;
     }
+
     final st = parseFitShowStatus(p, speedFactor: speedFactor);
     if (st == null) return;
     state = st.state;
+
     if (state == fsStateRunning && _pendingTarget) {
       _pendingTarget = false;
       _sendTarget();
     }
+
     if (!_data.isClosed) {
       _data.add(
         TreadmillData(
@@ -302,20 +347,21 @@ class FitShowTreadmill extends Treadmill {
 
   @override
   Future<void> start() async {
-    _pendingTarget = true;
-    if (state == fsStateRunning) return;
-    _send([fsControl, fsCtrlStart, 0, 0, 0, 0, 0, 0, 0, 0]);
+    _send([fsControl, fsCtrlStart]);
+    if (_targetSpeed > 0) {
+      _pendingTarget = true;
+    }
   }
 
   @override
   Future<void> pause() async {
-    _pendingTarget = false;
     _send([fsControl, fsCtrlPause]);
   }
 
   @override
   Future<void> stop() async {
     _pendingTarget = false;
+    _targetSpeed = 0;
     _send([fsControl, fsCtrlStop]);
   }
 
@@ -341,21 +387,20 @@ class FitShowTreadmill extends Treadmill {
   }
 
   @override
-  Future<void> disconnect() async {
+  Future<void> dispose() async {
+    if (_disposed) return;
     _disposed = true;
     _pollTimer?.cancel();
     _queue.clear();
-    for (final s in _subs) {
-      await s.cancel();
-    }
-    _subs.clear();
-    try {
-      await device.disconnect();
-    } catch (_) {}
-    if (!_conn.isClosed) {
-      _conn.add(false);
-      await _conn.close();
-    }
-    if (!_data.isClosed) await _data.close();
-  }
+    _rxBuffer.clear();
+   for (final s in _subs) {
+await s.cancel();
+      }
+_subs.clear();
+try {
+await rx.setNotifyValue(false);
+} catch () {}
+if (!_data.isClosed) await _data.close();
+if (!_conn.isClosed) await _conn.close();
+   }
 }
