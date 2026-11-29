@@ -1,5 +1,6 @@
 // Bluetooth cihaz tarama ekranı (koşu bandı veya nabız bandı).
 import 'dart:async';
+import 'dart:io' show Platform;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -11,7 +12,6 @@ import '../fitshow.dart';
 
 enum ScanKind { treadmill, heartRate }
 
-/// Seçilen cihazı döndürür.
 Future<BluetoothDevice?> showScanSheet(BuildContext context, ScanKind kind) {
   return showModalBottomSheet<BluetoothDevice>(
     context: context,
@@ -40,22 +40,21 @@ class _ScanSheetState extends State<_ScanSheet> {
       ? [ftmsService, ...fitshowServices]
       : [hrService];
 
-  /// 'FTMS', 'FitShow', 'Nabız' veya null
   String? matchLabel(ScanResult r) {
     final uu = r.advertisementData.serviceUuids;
     if (widget.kind == ScanKind.heartRate) {
       return uu.contains(hrService)
-          ? tx('Nabız sensörü', 'Heart-rate sensor')
+          ? tx('Czujnik tętna', 'Heart-rate sensor')
           : null;
     }
-    if (uu.contains(ftmsService)) return tx('FTMS uyumlu', 'FTMS compatible');
+    if (uu.contains(ftmsService)) return tx('Zgodny z FTMS', 'FTMS compatible');
     final n =
         (r.device.platformName.isNotEmpty
                 ? r.device.platformName
                 : r.advertisementData.advName)
             .toUpperCase();
     if (fitshowServices.any(uu.contains) || n.startsWith('FS-')) {
-      return tx('FitShow protokolü', 'FitShow protocol');
+      return tx('Protokół FitShow', 'FitShow protocol');
     }
     return null;
   }
@@ -78,13 +77,16 @@ class _ScanSheetState extends State<_ScanSheet> {
       if (!await FlutterBluePlus.isSupported) {
         setState(
           () => error = tx(
-            'Bu cihaz/tarayıcı Bluetooth LE desteklemiyor. '
-                'Web için Chrome veya Edge kullanın.',
-            'This device/browser does not support Bluetooth LE. '
-                'On the web, use Chrome or Edge.',
+            'To urządzenie nie obsługuje Bluetooth LE.',
+            'This device does not support Bluetooth LE.',
           ),
         );
         return;
+      }
+      if (!kIsWeb && Platform.isAndroid) {
+        try {
+          await FlutterBluePlus.turnOn();
+        } catch (_) {}
       }
       if (!kIsWeb) {
         final st = await FlutterBluePlus.adapterState
@@ -97,7 +99,7 @@ class _ScanSheetState extends State<_ScanSheet> {
         if (st != BluetoothAdapterState.on) {
           setState(
             () => error = tx(
-              'Bluetooth kapalı veya izin verilmedi. Lütfen açın.',
+              'Bluetooth jest wyłączony lub brak uprawnień. Włącz Bluetooth i przyznaj uprawnienie „Urządzenia w pobliżu”.',
               'Bluetooth is off or permission was denied. Please turn it on.',
             ),
           );
@@ -107,21 +109,28 @@ class _ScanSheetState extends State<_ScanSheet> {
       await FlutterBluePlus.startScan(
         withServices: showAll ? [] : services,
         webOptionalServices: [ftmsService, ...fitshowServices, hrService],
-        timeout: const Duration(seconds: 15),
+        androidScanMode: AndroidScanMode.balanced,
+        timeout: const Duration(seconds: 8),
       );
     } catch (e) {
+      final msg = e.toString();
       setState(
-        () =>
-            error = tx('Tarama başlatılamadı: $e', 'Could not start scan: $e'),
+        () => error = msg.contains('BLUETOOTH_SCAN')
+            ? tx(
+                'Brak uprawnienia Bluetooth. Wejdź w Ustawienia telefonu → Aplikacje → StrideFree → Uprawnienia i włącz „Urządzenia w pobliżu”.',
+                'Bluetooth permission missing. Enable Nearby devices in App Settings.',
+              )
+            : tx('Nie udało się rozpocząć skanowania: $e', 'Could not start scan: $e'),
       );
     }
   }
-
   @override
   void dispose() {
     _sub?.cancel();
     _scanSub?.cancel();
-    FlutterBluePlus.stopScan();
+    if (FlutterBluePlus.isScanningNow) {
+      FlutterBluePlus.stopScan();
+    }
     super.dispose();
   }
 
@@ -140,8 +149,8 @@ class _ScanSheetState extends State<_ScanSheet> {
             .toList()
           ..sort((a, b) => b.rssi.compareTo(a.rssi));
     final title = widget.kind == ScanKind.treadmill
-        ? tx('Koşu bandı ara', 'Find treadmill')
-        : tx('Nabız bandı ara', 'Find heart-rate strap');
+        ? tx('Znajdź bieżnię', 'Find treadmill')
+        : tx('Znajdź czujnik tętna', 'Find heart-rate strap');
 
     return SafeArea(
       child: SizedBox(
@@ -153,11 +162,11 @@ class _ScanSheetState extends State<_ScanSheet> {
               subtitle: Text(
                 widget.kind == ScanKind.treadmill
                     ? tx(
-                        'Bandı açın. FTMS ve FitShow modüllü bantlar desteklenir.',
+                        'Włącz bieżnię. Obsługiwane są bieżnie z modułami FTMS lub FitShow.',
                         'Turn on the treadmill. Treadmills with FTMS or FitShow modules are supported.',
                       )
                     : tx(
-                        'Göğüs bandını takın ya da saatinizde nabız yayınını açın.',
+                        'Załóż pas tętna lub włącz udostępnianie tętna na opasce / zegarku.',
                         'Put on your chest strap or turn on heart-rate broadcast on your watch.',
                       ),
               ),
@@ -176,20 +185,22 @@ class _ScanSheetState extends State<_ScanSheet> {
               dense: true,
               title: Text(
                 tx(
-                  'Tüm Bluetooth cihazlarını göster',
+                  'Pokaż wszystkie urządzenia Bluetooth',
                   'Show all Bluetooth devices',
                 ),
               ),
               subtitle: Text(
                 tx(
-                  'Bandınız listede yoksa açın',
+                  'Włącz, jeśli Twojej bieżni nie ma na liście',
                   'Turn on if your treadmill is not listed',
                 ),
               ),
               value: showAll,
               onChanged: (v) async {
                 setState(() => showAll = v);
-                await FlutterBluePlus.stopScan();
+                if (FlutterBluePlus.isScanningNow) {
+                  await FlutterBluePlus.stopScan();
+                }
                 _start();
               },
             ),
@@ -203,8 +214,8 @@ class _ScanSheetState extends State<_ScanSheet> {
                   ? Center(
                       child: Text(
                         scanning
-                            ? tx('Aranıyor…', 'Searching…')
-                            : tx('Cihaz bulunamadı', 'No devices found'),
+                            ? tx('Wyszukiwanie…', 'Searching…')
+                            : tx('Nie znaleziono urządzeń', 'No devices found'),
                         style: TextStyle(color: cs.onSurfaceVariant),
                       ),
                     )
@@ -230,7 +241,9 @@ class _ScanSheetState extends State<_ScanSheet> {
                           subtitle: Text(label ?? r.device.remoteId.str),
                           trailing: Text('${r.rssi} dBm'),
                           onTap: () {
-                            FlutterBluePlus.stopScan();
+                            if (FlutterBluePlus.isScanningNow) {
+                              FlutterBluePlus.stopScan();
+                            }
                             Navigator.pop(context, r.device);
                           },
                         );
