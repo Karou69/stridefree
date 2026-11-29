@@ -6,12 +6,12 @@ import 'l10n.dart';
 import 'models.dart';
 
 const zoneColors = [
-  Color(0xFF616161), // brak danych
-  Color(0xFF64B5F6), // 1 rozgrzewka
-  Color(0xFF4DB6AC), // 2 spalanie tłuszczu
-  Color(0xFFFFD54F), // 3 aerobowa
-  Color(0xFFFF8A65), // 4 anaerobowa
-  Color(0xFFE57373), // 5 maksymalna
+  Color(0xFF616161),
+  Color(0xFF64B5F6),
+  Color(0xFF4DB6AC),
+  Color(0xFFFFD54F),
+  Color(0xFFFF8A65),
+  Color(0xFFE57373),
 ];
 
 const List<String> _plZoneNames = [
@@ -239,22 +239,24 @@ class _ProgramPainter extends CustomPainter {
     final total = p.totalSec;
     if (total == 0) return;
     final maxS = p.maxSpeed <= 0 ? 1 : p.maxSpeed;
+    final barPaint = Paint();
+    final incPaint = Paint();
     var x = 0.0, t = 0;
     for (var i = 0; i < p.segments.length; i++) {
       final s = p.segments[i];
       final w = size.width * s.durationSec / total;
+      final bw = (w - 1).clamp(0.5, double.infinity);
       final h = size.height * (0.15 + 0.85 * s.speed / maxS);
       final done = elapsed != null && t + s.durationSec <= elapsed!;
       final current =
           elapsed != null && elapsed! >= t && elapsed! < t + s.durationSec;
 
-      final Color barColor;
       if (selectedIndex != null) {
-        barColor = i == selectedIndex
+        barPaint.color = i == selectedIndex
             ? active
             : active.withValues(alpha: 0.3);
       } else {
-        barColor = current
+        barPaint.color = current
             ? active
             : done
             ? active.withValues(alpha: 0.45)
@@ -263,29 +265,19 @@ class _ProgramPainter extends CustomPainter {
 
       canvas.drawRRect(
         RRect.fromRectAndRadius(
-          Rect.fromLTWH(
-            x + 0.5,
-            size.height - h,
-            (w - 1).clamp(0.5, double.infinity),
-            h,
-          ),
+          Rect.fromLTWH(x + 0.5, size.height - h, bw, h),
           const Radius.circular(2),
         ),
-        Paint()..color = barColor,
+        barPaint,
       );
       if (s.incline > 0) {
         const ih = 3.0;
+        incPaint.color = incline.withValues(
+          alpha: 0.4 + 0.6 * (s.incline / 15).clamp(0, 1),
+        );
         canvas.drawRect(
-          Rect.fromLTWH(
-            x + 0.5,
-            size.height - h - ih - 1,
-            (w - 1).clamp(0.5, double.infinity),
-            ih,
-          ),
-          Paint()
-            ..color = incline.withValues(
-              alpha: 0.4 + 0.6 * (s.incline / 15).clamp(0, 1),
-            ),
+          Rect.fromLTWH(x + 0.5, size.height - h - ih - 1, bw, ih),
+          incPaint,
         );
       }
       x += w;
@@ -331,7 +323,7 @@ List<FlSpot> _downsample(List<double> v, int maxPoints) {
   return out;
 }
 
-class SampleLineChart extends StatelessWidget {
+class SampleLineChart extends StatefulWidget {
   final List<double> values;
   final Color color;
   final String unit;
@@ -343,9 +335,47 @@ class SampleLineChart extends StatelessWidget {
   });
 
   @override
+  State<SampleLineChart> createState() => _SampleLineChartState();
+}
+
+class _SampleLineChartState extends State<SampleLineChart> {
+  late List<FlSpot> _spots;
+  late double _step;
+  late double _top;
+
+  @override
+  void initState() {
+    super.initState();
+    _recompute();
+  }
+
+  @override
+  void didUpdateWidget(covariant SampleLineChart oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.values, widget.values) ||
+        oldWidget.values.length != widget.values.length) {
+      _recompute();
+    }
+  }
+
+  void _recompute() {
+    if (widget.values.length < 2) {
+      _spots = const [];
+      _step = 1;
+      _top = 1;
+      return;
+    }
+    final maxY = widget.values.reduce((a, b) => a > b ? a : b);
+    final raw = maxY * 1.15 + 1;
+    _step = _niceStep(raw / 4);
+    _top = (raw / _step).ceil() * _step;
+    _spots = _downsample(widget.values, 90);
+  }
+
+  @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    if (values.length < 2) {
+    if (widget.values.length < 2) {
       return SizedBox(
         height: 160,
         child: Center(
@@ -356,20 +386,17 @@ class SampleLineChart extends StatelessWidget {
         ),
       );
     }
-    final maxY = values.reduce((a, b) => a > b ? a : b);
-    final raw = maxY * 1.15 + 1;
-    final step = _niceStep(raw / 4);
-    final top = (raw / step).ceil() * step;
+    final len = widget.values.length;
     return RepaintBoundary(
       child: SizedBox(
         height: 180,
         child: LineChart(
           LineChartData(
             minY: 0,
-            maxY: top,
+            maxY: _top,
             gridData: FlGridData(
               drawVerticalLine: false,
-              horizontalInterval: step,
+              horizontalInterval: _step,
               getDrawingHorizontalLine: (_) => FlLine(
                 color: cs.outlineVariant.withValues(alpha: 0.4),
                 strokeWidth: 1,
@@ -387,7 +414,7 @@ class SampleLineChart extends StatelessWidget {
                 sideTitles: SideTitles(
                   showTitles: true,
                   reservedSize: 34,
-                  interval: step,
+                  interval: _step,
                   getTitlesWidget: (v, m) => Text(
                     v.toStringAsFixed(0),
                     style: TextStyle(fontSize: 10, color: cs.onSurfaceVariant),
@@ -398,12 +425,9 @@ class SampleLineChart extends StatelessWidget {
                 sideTitles: SideTitles(
                   showTitles: true,
                   reservedSize: 22,
-                  interval: (values.length / 4).ceilToDouble().clamp(
-                    1,
-                    double.infinity,
-                  ),
+                  interval: (len / 4).ceilToDouble().clamp(1, double.infinity),
                   getTitlesWidget: (v, m) => Text(
-                    values.length * 5 < 180
+                    len * 5 < 180
                         ? tx('${(v * 5).round()} s', '${(v * 5).round()}s')
                         : tx(
                             '${(v * 5 / 60).round()} min',
@@ -419,8 +443,11 @@ class SampleLineChart extends StatelessWidget {
                 getTooltipItems: (spots) => spots
                     .map(
                       (s) => LineTooltipItem(
-                        '${s.y.toStringAsFixed(1)} $unit',
-                        TextStyle(color: color, fontWeight: FontWeight.w600),
+                        '${s.y.toStringAsFixed(1)} ${widget.unit}',
+                        TextStyle(
+                          color: widget.color,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
                     )
                     .toList(),
@@ -428,15 +455,15 @@ class SampleLineChart extends StatelessWidget {
             ),
             lineBarsData: [
               LineChartBarData(
-                spots: _downsample(values, 90),
+                spots: _spots,
                 isCurved: true,
                 preventCurveOverShooting: true,
-                color: color,
+                color: widget.color,
                 barWidth: 2.5,
                 dotData: const FlDotData(show: false),
                 belowBarData: BarAreaData(
                   show: true,
-                  color: color.withValues(alpha: 0.15),
+                  color: widget.color.withValues(alpha: 0.15),
                 ),
               ),
             ],
