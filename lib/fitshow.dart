@@ -1,4 +1,4 @@
-// FitShow özel Bluetooth protokolü (FTMS desteklemeyen FitShow modüllü bantlar).
+// Protokół Bluetooth FitShow (bieżnie z modułem FitShow bez obsługi FTMS).
 import 'dart:async';
 import 'dart:collection';
 import 'dart:typed_data';
@@ -123,6 +123,7 @@ class FitShowTreadmill extends Treadmill {
   final List<int> _rxBuffer = [];
 
   Timer? _pollTimer;
+  Future<void> _writeLock = Future.value();
   bool _writing = false;
   bool _disposed = false;
 
@@ -136,7 +137,7 @@ class FitShowTreadmill extends Treadmill {
   @override
   String get name => device.platformName.isNotEmpty
       ? device.platformName
-      : tx('FitShow bandı', 'FitShow treadmill');
+      : tx('Bieżnia FitShow', 'FitShow treadmill');
 
   @override
   Stream<TreadmillData> get data => _data.stream;
@@ -151,20 +152,33 @@ class FitShowTreadmill extends Treadmill {
     required double weightKg,
     bool miles = false,
   }) async {
-    BluetoothCharacteristic? tx, rx;
-    for (final s in services) {
+    BluetoothCharacteristic? txChar, rxChar;
+    final ordered = [
+      ...services.where((s) => fitshowServices.contains(s.uuid)),
+      ...services.where((s) => !fitshowServices.contains(s.uuid)),
+    ];
+    for (final s in ordered) {
+      BluetoothCharacteristic? candidateTx, candidateRx;
       for (final c in s.characteristics) {
-        if (tx == null && _writeChars.contains(c.uuid)) tx = c;
-        if (rx == null && _notifyChars.contains(c.uuid)) rx = c;
+        if (candidateTx == null && _writeChars.contains(c.uuid)) {
+          candidateTx = c;
+        }
+        if (candidateRx == null && _notifyChars.contains(c.uuid)) {
+          candidateRx = c;
+        }
       }
-      if (tx != null && rx != null) break;
+      if (candidateTx != null && candidateRx != null) {
+        txChar = candidateTx;
+        rxChar = candidateRx;
+        break;
+      }
     }
-    if (tx == null || rx == null) return null;
+    if (txChar == null || rxChar == null) return null;
 
     final t = FitShowTreadmill._(device, miles ? 1.60934 : 1);
-    t._tx = tx;
-    t._rx = rx;
-    t._withoutResponse = tx.properties.writeWithoutResponse;
+    t._tx = txChar;
+    t._rx = rxChar;
+    t._withoutResponse = txChar.properties.writeWithoutResponse;
     await t._setup(age: age, weightKg: weightKg);
     return t;
   }
@@ -184,7 +198,6 @@ class FitShowTreadmill extends Treadmill {
           _pollTimer?.cancel();
           _queue.clear();
           _rxBuffer.clear();
-          _writing = false;
         }
       }),
     );
@@ -222,32 +235,49 @@ class FitShowTreadmill extends Treadmill {
   }
 
   int _idleSkip = 0;
+
   void _pollStatus() {
     if (_disposed || _writing || _queue.isNotEmpty) return;
     if (state != fsStateRunning && state != fsStateStarting) {
       if ((++_idleSkip & 1) == 1) return;
     }
-    _writeFrame(_statusFrame);
+    _enqueueRaw(_statusFrame);
   }
 
-  Future<void> _drainQueue() async {
-    if (_writing || _disposed) return;
-    while (_queue.isNotEmpty && !_disposed) {
-      final payload = _queue.removeFirst();
-      await _writeFrame(fsFrame(payload));
-    }
-  }
-
-  Future<void> _writeFrame(List<int> frame) async {
+  void _enqueueRaw(List<int> rawFrame) {
     if (_writing || _disposed) return;
     _writing = true;
-    try {
-      await _tx.write(frame, withoutResponse: _withoutResponse);
-    } catch (e) {
-      debugPrint('FitShow yazma hatası: $e');
-    } finally {
-      _writing = false;
-    }
+    _writeLock = _writeLock.then((_) async {
+      try {
+        if (!_disposed) {
+          await _tx.write(rawFrame, withoutResponse: _withoutResponse);
+        }
+      } catch (e) {
+        debugPrint('FitShow write error: $e');
+      } finally {
+        _writing = false;
+        if (_queue.isNotEmpty && !_disposed) {
+          _drainQueue();
+        }
+      }
+    });
+  }
+
+  void _drainQueue() {
+    if (_writing || _disposed || _queue.isEmpty) return;
+    _writing = true;
+    _writeLock = _writeLock.then((_) async {
+      try {
+        while (_queue.isNotEmpty && !_disposed) {
+          final frame = fsFrame(_queue.removeFirst());
+          await _tx.write(frame, withoutResponse: _withoutResponse);
+        }
+      } catch (e) {
+        debugPrint('FitShow write error: $e');
+      } finally {
+        _writing = false;
+      }
+    });
   }
 
   void _send(List<int> payload) {
@@ -260,9 +290,7 @@ class FitShowTreadmill extends Treadmill {
       );
     }
     _queue.add(payload);
-    if (!_writing) {
-      unawaited(_drainQueue());
-    }
+    _drainQueue();
   }
 
   /// Składa podzielone pakiety BLE między bajtem startu (0x02) a stopu (0x03)
@@ -270,7 +298,6 @@ class FitShowTreadmill extends Treadmill {
     if (_disposed || raw.isEmpty) return;
     _rxBuffer.addAll(raw);
 
-    // Zabezpieczenie przed przepełnieniem bufora śmieciami
     if (_rxBuffer.length > 128) {
       _rxBuffer.clear();
       return;
@@ -288,7 +315,6 @@ class FitShowTreadmill extends Treadmill {
 
       final endIdx = _rxBuffer.indexOf(0x03, 1);
       if (endIdx == -1) {
-        // Czekamy na resztę ramki w kolejnym powiadomieniu BLE
         return;
       }
 
@@ -340,7 +366,8 @@ class FitShowTreadmill extends Treadmill {
   }
 
   void _sendTarget() {
-    final s = (_targetSpeed / speedFactor * 10).round().clamp(0, 255);
+    final effSpeed = _targetSpeed > 0 ? _targetSpeed : minSpeed;
+    final s = (effSpeed / speedFactor * 10).round().clamp(0, 255);
     final i = _targetIncline.round();
     _send([fsControl, fsCtrlTarget, s, i < 0 ? i + 256 : i]);
   }
@@ -348,7 +375,7 @@ class FitShowTreadmill extends Treadmill {
   @override
   Future<void> start() async {
     _send([fsControl, fsCtrlStart]);
-    if (_targetSpeed > 0) {
+    if (_targetSpeed > 0 || _targetIncline > 0) {
       _pendingTarget = true;
     }
   }
@@ -362,6 +389,7 @@ class FitShowTreadmill extends Treadmill {
   Future<void> stop() async {
     _pendingTarget = false;
     _targetSpeed = 0;
+    _targetIncline = 0;
     _send([fsControl, fsCtrlStop]);
   }
 
@@ -387,20 +415,26 @@ class FitShowTreadmill extends Treadmill {
   }
 
   @override
-  Future<void> dispose() async {
+  Future<void> disconnect() async {
     if (_disposed) return;
     _disposed = true;
     _pollTimer?.cancel();
     _queue.clear();
     _rxBuffer.clear();
-   for (final s in _subs) {
-await s.cancel();
-      }
-_subs.clear();
-try {
-await rx.setNotifyValue(false);
-} catch () {}
-if (!_data.isClosed) await _data.close();
-if (!_conn.isClosed) await _conn.close();
-   }
+    for (final s in _subs) {
+      await s.cancel();
+    }
+    _subs.clear();
+    try {
+      await _rx.setNotifyValue(false);
+    } catch (_) {}
+    try {
+      await device.disconnect();
+    } catch (_) {}
+    if (!_conn.isClosed) {
+      _conn.add(false);
+      await _conn.close();
+    }
+    if (!_data.isClosed) await _data.close();
+  }
 }
