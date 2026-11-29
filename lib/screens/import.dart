@@ -526,7 +526,7 @@ class _ImportScreenState extends State<ImportScreen> {
                       OutlinedButton.icon(
                         icon: const Icon(Icons.save_alt),
                         label: Text(tx('Yedek al (.json)', 'Back up (.json)')),
-                        onPressed: _backup,
+                                                onPressed: _backup,
                       ),
                     ],
                   ),
@@ -538,8 +538,8 @@ class _ImportScreenState extends State<ImportScreen> {
       ),
     );
   }
- }
 }
+
 void exportSessionTcx(BuildContext context, WorkoutSession s) {
   final t = s.start;
   saveTextFile(
@@ -549,3 +549,4 @@ void exportSessionTcx(BuildContext context, WorkoutSession s) {
     buildTcx(s),
     'application/vnd.garmin.tcx+xml',
   );
+}
