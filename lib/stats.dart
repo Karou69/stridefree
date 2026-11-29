@@ -59,9 +59,9 @@ class PeriodStats {
     required this.todayIndex,
   });
 
-  double km() => _km ??= sessions.fold(0.0, (a, s) => a + s.distanceKm);
-  int sec() => _sec ??= sessions.fold(0, (a, s) => a + s.durationSec);
-  double kcal() => _kcal ??= sessions.fold(0.0, (a, s) => a + s.kcal);
+double km() => _km ??= (sessions.fold<double>(0.0, (a, s) => a + s.distanceKm));
+int sec() => _sec ??= (sessions.fold<int>(0, (a, s) => a + s.durationSec));
+double kcal() => _kcal ??= (sessions.fold<double>(0.0, (a, s) => a + s.kcal));
   int get count => sessions.length;
 
   double total(Metric m) => switch (m) {
