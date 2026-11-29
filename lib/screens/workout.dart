@@ -1,4 +1,3 @@
-// Aktif antrenman ekranı.
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -73,12 +72,13 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
     );
     if (ok == true) wc.finish();
   }
-
   @override
   Widget build(BuildContext context) {
     final wc = context.read<WorkoutController>();
     final state = context.select<WorkoutController, RunState>((w) => w.state);
     final cs = Theme.of(context).colorScheme;
+    final isLandscape =
+        MediaQuery.orientationOf(context) == Orientation.landscape;
 
     if (state == RunState.idle) {
       if (_leaving) return const Scaffold();
@@ -127,14 +127,15 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
     }
 
     final paused = state == RunState.paused;
+    final btnHeight = isLandscape ? 46.0 : 60.0;
 
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
         if (!didPop) _confirmStop(context);
       },
-              child: Scaffold(
-        appBar: MediaQuery.orientationOf(context) == Orientation.landscape
+      child: Scaffold(
+        appBar: isLandscape
             ? null
             : AppBar(
                 title: Text(wc.title),
@@ -146,14 +147,14 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
         body: SafeArea(
           child: LayoutBuilder(
             builder: (context, c) {
-              final wide = c.maxWidth > 700;
+              final wide = c.maxWidth > 680;
               const liveStats = _LiveWorkoutStats();
               const controls = _Controls();
               return ListView(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
+                padding: EdgeInsets.fromLTRB(16, isLandscape ? 6 : 0, 16, 12),
                 children: [
-                  const _WorkoutHeader(),
-                  const SizedBox(height: 12),
+                  _WorkoutHeader(compact: isLandscape),
+                  SizedBox(height: isLandscape ? 6 : 12),
                   if (wide)
                     const Row(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -175,12 +176,12 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
         ),
         bottomNavigationBar: SafeArea(
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+            padding: EdgeInsets.fromLTRB(16, 4, 16, isLandscape ? 6 : 12),
             child: Row(
               children: [
                 Expanded(
                   child: SizedBox(
-                    height: 60,
+                    height: btnHeight,
                     child: FilledButton.icon(
                       style: FilledButton.styleFrom(
                         backgroundColor: paused
@@ -192,13 +193,13 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
                       ),
                       icon: Icon(
                         paused ? Icons.play_arrow_rounded : Icons.pause_rounded,
-                        size: 30,
+                        size: isLandscape ? 24 : 30,
                       ),
                       label: Text(
                         paused
                             ? tx('Devam', 'Resume')
                             : tx('Duraklat', 'Pause'),
-                        style: const TextStyle(fontSize: 18),
+                        style: TextStyle(fontSize: isLandscape ? 16 : 18),
                       ),
                       onPressed: () async {
                         final ok = await wc.togglePause();
@@ -220,16 +221,16 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
                 ),
                 const SizedBox(width: 12),
                 SizedBox(
-                  height: 60,
+                  height: btnHeight,
                   child: FilledButton.icon(
                     style: FilledButton.styleFrom(
                       backgroundColor: cs.errorContainer,
                       foregroundColor: cs.onErrorContainer,
                     ),
-                    icon: const Icon(Icons.stop_rounded, size: 30),
+                    icon: Icon(Icons.stop_rounded, size: isLandscape ? 24 : 30),
                     label: Text(
                       tx('Bitir', 'Finish'),
-                      style: const TextStyle(fontSize: 18),
+                      style: TextStyle(fontSize: isLandscape ? 16 : 18),
                     ),
                     onPressed: () => _confirmStop(context),
                   ),
@@ -243,7 +244,8 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
   }
 }
 class _WorkoutHeader extends StatelessWidget {
-  const _WorkoutHeader();
+  final bool compact;
+  const _WorkoutHeader({this.compact = false});
 
   @override
   Widget build(BuildContext context) {
@@ -260,35 +262,29 @@ class _WorkoutHeader extends StatelessWidget {
           ProgramChart(
             program: wc.program!,
             elapsedSec: wc.elapsed,
-            height: 56,
+            height: compact ? 32 : 56,
           ),
-          const SizedBox(height: 8),
+          SizedBox(height: compact ? 4 : 8),
           if (seg != null)
             Row(
               children: [
                 Text(
-                  tx(
-                    'Bölüm ${wc.segmentIndex + 1}/${wc.program!.segments.length}',
-                    'Segment ${wc.segmentIndex + 1}/${wc.program!.segments.length}',
-                  ),
-                  style: TextStyle(color: cs.onSurfaceVariant),
+                  isEn
+                      ? 'Segment ${wc.segmentIndex + 1}/${wc.program!.segments.length}'
+                      : 'Etap ${wc.segmentIndex + 1}/${wc.program!.segments.length}',
+                  style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
                 ),
                 const Spacer(),
                 Text(
                   next != null
-                      ? tx(
-                          'Sonraki: ${next.speed.toStringAsFixed(1)} km/h'
-                              '${next.incline > 0 ? ' · ${next.incline.toStringAsFixed(0)}%' : ''}'
-                              ' — ${fmtDuration(wc.segmentRemaining)}',
-                          'Next: ${next.speed.toStringAsFixed(1)} km/h'
-                              '${next.incline > 0 ? ' · ${next.incline.toStringAsFixed(0)}%' : ''}'
-                              ' — ${fmtDuration(wc.segmentRemaining)}',
-                        )
-                      : tx(
-                          'Son bölüm — ${fmtDuration(wc.segmentRemaining)}',
-                          'Last segment — ${fmtDuration(wc.segmentRemaining)}',
-                        ),
+                      ? (isEn
+                          ? 'Next: ${next.speed.toStringAsFixed(1)} km/h${next.incline > 0 ? ' · ${next.incline.toStringAsFixed(0)}%' : ''} — ${fmtDuration(wc.segmentRemaining)}'
+                          : 'Następnie: ${next.speed.toStringAsFixed(1)} km/h${next.incline > 0 ? ' · ${next.incline.toStringAsFixed(0)}%' : ''} — ${fmtDuration(wc.segmentRemaining)}')
+                      : (isEn
+                          ? 'Last segment — ${fmtDuration(wc.segmentRemaining)}'
+                          : 'Ostatni etap — ${fmtDuration(wc.segmentRemaining)}'),
                   style: TextStyle(
+                    fontSize: 12,
                     fontWeight: FontWeight.w700,
                     color: wc.segmentRemaining <= 5
                         ? cs.tertiary
@@ -300,22 +296,21 @@ class _WorkoutHeader extends StatelessWidget {
         ] else if (wc.progress != null) ...[
           LinearProgressIndicator(
             value: wc.progress,
-            minHeight: 10,
+            minHeight: compact ? 6 : 10,
             borderRadius: BorderRadius.circular(5),
           ),
           const SizedBox(height: 4),
           Text(
-            tx(
-              'Hedef: ${wc.goal.label} — ${(wc.progress! * 100).round()}%',
-              'Goal: ${wc.goal.label} — ${(wc.progress! * 100).round()}%',
-            ),
-            style: TextStyle(color: cs.onSurfaceVariant),
+            isEn
+                ? 'Goal: ${wc.goal.label} — ${(wc.progress! * 100).round()}%'
+                : 'Cel: ${wc.goal.label} — ${(wc.progress! * 100).round()}%',
+            style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
           ),
         ],
         if (wc.pausedByDisconnect || dev.reconnecting)
           Container(
-            margin: const EdgeInsets.only(top: 12),
-            padding: const EdgeInsets.all(12),
+            margin: const EdgeInsets.only(top: 8),
+            padding: const EdgeInsets.all(10),
             decoration: BoxDecoration(
               color: cs.errorContainer,
               borderRadius: BorderRadius.circular(12),
@@ -374,6 +369,8 @@ class _LiveWorkoutStatsState extends State<_LiveWorkoutStats> {
     final hr = wc.hr;
     final zone = settings.hrZone(hr);
     final paused = wc.state == RunState.paused;
+    final isLandscape =
+        MediaQuery.orientationOf(context) == Orientation.landscape;
     final remainingTotal = wc.program != null
         ? wc.program!.totalSec - wc.elapsed
         : (wc.goal.type == GoalType.time
@@ -394,12 +391,12 @@ class _LiveWorkoutStatsState extends State<_LiveWorkoutStats> {
                       : tx('SÜRE', 'TIME'),
                   value: fmtDuration(wc.elapsed),
                   sub: remainingTotal != null
-                      ? tx(
-                          'kalan ${fmtDuration(remainingTotal.clamp(0, 99999))}',
-                          '${fmtDuration(remainingTotal.clamp(0, 99999))} left',
-                        )
+                      ? (isEn
+                          ? '${fmtDuration(remainingTotal.clamp(0, 99999))} left'
+                          : 'zostało ${fmtDuration(remainingTotal.clamp(0, 99999))}')
                       : null,
                   color: paused ? cs.tertiary : null,
+                  compact: isLandscape,
                 ),
               ),
               Expanded(
@@ -417,29 +414,35 @@ class _LiveWorkoutStatsState extends State<_LiveWorkoutStats> {
                         ? (isEn
                             ? 'target ${fmtPace(targetPace)}'
                             : 'cel ${fmtPace(targetPace)}')
-                        : tx(
-                            'hedef ${wc.targetSpeed.toStringAsFixed(1)}',
-                            'target ${wc.targetSpeed.toStringAsFixed(1)}',
-                          ),
+                        : (isEn
+                            ? 'target ${wc.targetSpeed.toStringAsFixed(1)}'
+                            : 'cel ${wc.targetSpeed.toStringAsFixed(1)}'),
                     color: cs.primary,
+                    compact: isLandscape,
                   ),
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 12),
-          _Metrics(wc: wc, hr: hr, zone: zone),
+          SizedBox(height: isLandscape ? 6 : 12),
+          _Metrics(wc: wc, hr: hr, zone: zone, compact: isLandscape),
         ],
       ),
     );
   }
 }
-
 class _Hero extends StatelessWidget {
   final String label, value;
   final String? sub;
   final Color? color;
-  const _Hero({required this.label, required this.value, this.sub, this.color});
+  final bool compact;
+  const _Hero({
+    required this.label,
+    required this.value,
+    this.sub,
+    this.color,
+    this.compact = false,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -450,7 +453,7 @@ class _Hero extends StatelessWidget {
           label,
           style: TextStyle(
             letterSpacing: 1.5,
-            fontSize: 12,
+            fontSize: compact ? 11 : 12,
             fontWeight: FontWeight.w700,
             color: color ?? cs.onSurfaceVariant,
           ),
@@ -459,8 +462,8 @@ class _Hero extends StatelessWidget {
           child: Text(
             value,
             style: TextStyle(
-              fontSize: 64,
-              height: 1.1,
+              fontSize: compact ? 48 : 64,
+              height: 1.05,
               fontWeight: FontWeight.w800,
               color: color,
               fontFeatures: const [FontFeature.tabularFigures()],
@@ -468,7 +471,13 @@ class _Hero extends StatelessWidget {
           ),
         ),
         if (sub != null)
-          Text(sub!, style: TextStyle(color: cs.onSurfaceVariant)),
+          Text(
+            sub!,
+            style: TextStyle(
+              fontSize: compact ? 11.5 : 13,
+              color: cs.onSurfaceVariant,
+            ),
+          ),
       ],
     );
   }
@@ -478,7 +487,13 @@ class _Metrics extends StatelessWidget {
   final WorkoutController wc;
   final int? hr;
   final int zone;
-  const _Metrics({required this.wc, required this.hr, required this.zone});
+  final bool compact;
+  const _Metrics({
+    required this.wc,
+    required this.hr,
+    required this.zone,
+    this.compact = false,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -530,12 +545,19 @@ class _Metrics extends StatelessWidget {
       ),
     ];
     return GridView(
-      gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-        maxCrossAxisExtent: 150,
-        mainAxisExtent: 80,
-        mainAxisSpacing: 8,
-        crossAxisSpacing: 8,
-      ),
+      gridDelegate: compact
+          ? const SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: 3,
+              mainAxisExtent: 64,
+              mainAxisSpacing: 6,
+              crossAxisSpacing: 6,
+            )
+          : const SliverGridDelegateWithMaxCrossAxisExtent(
+              maxCrossAxisExtent: 150,
+              mainAxisExtent: 80,
+              mainAxisSpacing: 8,
+              crossAxisSpacing: 8,
+            ),
       shrinkWrap: true,
       physics: const NeverScrollableScrollPhysics(),
       children: tiles,
@@ -552,6 +574,9 @@ class _Controls extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final wc = context.read<WorkoutController>();
+    final hasProgram = context.select<WorkoutController, bool>(
+      (w) => w.program != null,
+    );
     final targetSpeed = context.select<WorkoutController, double>(
       (w) => w.targetSpeed,
     );
@@ -570,6 +595,8 @@ class _Controls extends StatelessWidget {
     final manualPct = context.select<SettingsStore, double>(
       (s) => s.manualInclinePct,
     );
+    final isLandscape =
+        MediaQuery.orientationOf(context) == Orientation.landscape;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -580,36 +607,41 @@ class _Controls extends StatelessWidget {
           onMinus: () => wc.nudgeSpeed(-1),
           onPlus: () => wc.nudgeSpeed(1),
         ),
-        const SizedBox(height: 8),
-        Wrap(
-          spacing: 6,
-          runSpacing: 6,
-          alignment: WrapAlignment.center,
-          children: [
-            for (final sp in _speedPresets)
-              ActionChip(
-                label: Text(sp.toStringAsFixed(sp % 1 == 0 ? 0 : 1)),
-                onPressed: () => wc.setSpeed(sp),
-              ),
-          ],
-        ),
+        if (!(isLandscape && hasProgram)) ...[
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            alignment: WrapAlignment.center,
+            children: [
+              for (final sp in _speedPresets)
+                ActionChip(
+                  label: Text(sp.toStringAsFixed(sp % 1 == 0 ? 0 : 1)),
+                  onPressed: () => wc.setSpeed(sp),
+                ),
+            ],
+          ),
+        ],
         if (manualEnabled) ...[
-          const SizedBox(height: 12),
+          SizedBox(height: isLandscape ? 8 : 12),
           Card(
             margin: EdgeInsets.zero,
             child: SwitchListTile(
+              dense: isLandscape,
               secondary: const Icon(Icons.terrain),
               title: Text(
                 isEn
                     ? 'Incline risers fitted (${manualPct.toStringAsFixed(1)}%)'
                     : 'Podkładki podwyższające (${manualPct.toStringAsFixed(1)}%)',
               ),
-              subtitle: Text(
-                tx(
-                  'Kalori ve tırmanış bu eğime göre hesaplanır',
-                  'Calories and elevation are calculated for this incline',
-                ),
-              ),
+              subtitle: isLandscape
+                  ? null
+                  : Text(
+                      tx(
+                        'Kalori ve tırmanış bu eğime göre hesaplanır',
+                        'Calories and elevation are calculated for this incline',
+                      ),
+                    ),
               value: manualActive,
               onChanged: (v) =>
                   context.read<SettingsStore>().setManualIncline(active: v),
@@ -623,18 +655,20 @@ class _Controls extends StatelessWidget {
             onMinus: () => wc.nudgeIncline(-1),
             onPlus: () => wc.nudgeIncline(1),
           ),
-          const SizedBox(height: 8),
-          Wrap(
-            spacing: 6,
-            alignment: WrapAlignment.center,
-            children: [
-              for (final inc in _inclinePresets)
-                ActionChip(
-                  label: Text('${inc.toStringAsFixed(0)}%'),
-                  onPressed: () => wc.setIncline(inc),
-                ),
-            ],
-          ),
+          if (!(isLandscape && hasProgram)) ...[
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 6,
+              alignment: WrapAlignment.center,
+              children: [
+                for (final inc in _inclinePresets)
+                  ActionChip(
+                    label: Text('${inc.toStringAsFixed(0)}%'),
+                    onPressed: () => wc.setIncline(inc),
+                  ),
+              ],
+            ),
+          ],
         ],
       ],
     );
