@@ -42,6 +42,13 @@ Future<ImportResult> _parseFileInIsolate(
   return parseImportFile(name, fallbackBytes!);
 }
 
+Future<ImportResult> _runImportInIsolate(
+  String name,
+  String? path,
+  List<int>? fallbackBytes,
+  AppLang lang,
+) => Isolate.run(() => _parseFileInIsolate(name, path, fallbackBytes, lang));
+
 Future<void> saveTextFile(
   BuildContext context,
   String fileName,
@@ -259,19 +266,11 @@ class _ImportScreenState extends State<ImportScreen> {
       final path = kIsWeb ? null : f.path;
       try {
         if (!kIsWeb && path != null) {
-          results.add(
-            await Isolate.run(
-              () => _parseFileInIsolate(name, path, null, lang),
-            ),
-          );
+          results.add(await _runImportInIsolate(name, path, null, lang));
         } else {
           final bytes = await f.xFile.readAsBytes();
           if (!kIsWeb) {
-            results.add(
-              await Isolate.run(
-                () => _parseFileInIsolate(name, null, bytes, lang),
-              ),
-            );
+            results.add(await _runImportInIsolate(name, null, bytes, lang));
           } else {
             results.add(parseImportFile(name, bytes));
           }
