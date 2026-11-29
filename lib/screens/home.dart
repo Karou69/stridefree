@@ -397,6 +397,3 @@ class _DeviceCard extends StatelessWidget {
     );
   }
 }
-
-  }
-}
