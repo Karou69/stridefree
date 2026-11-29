@@ -44,6 +44,7 @@ const Map<String, String> _plDict = {
   'Start': 'Start',
 
   // Ekran treningu
+  'Free Run': 'Swobodny bieg',
   'TIME': 'CZAS',
   'SPEED km/h': 'PRĘDKOŚĆ km/h',
   'SPEED mph': 'PRĘDKOŚĆ mph',
@@ -70,17 +71,49 @@ const Map<String, String> _plDict = {
   'Incline risers fitted': 'Podkładki podwyższające włączone',
   'Calories and elevation are calculated for this incline': 'Kalorie i wznios są obliczane dla tego nachylenia',
 
+  // Strefy tętna (też jako Fallback dla tureckiego)
+  'Zone 1': 'Strefa 1',
+  'Zone 2': 'Strefa 2',
+  'Zone 3': 'Strefa 3',
+  'Zone 4': 'Strefa 4',
+  'Zone 5': 'Strefa 5',
+  'Warm up': 'Rozgrzewka',
+  'Aerobic': 'Aerobowa',
+  'Anaerobic': 'Anaerobowa',
+  'Maximum': 'Maksymalna',
+
   // Programy
+  'Built-in programs': 'Wbudowane programy',
+  'New program': 'Nowy program',
   'Brisk Walk': 'Szybki marsz',
+  '30 min easy-paced walk with a slight incline. Great for beginners.': '30 min spokojnego marszu z lekkim nachyleniem. Świetny dla początkujących.',
+  '8 rounds of 30 s sprint / 90 s recovery. Ideal for burning fat.': '8 rund po 30 s sprintu / 90 s odpoczynku. Idealny na spalanie tłuszczu.',
+  'Hill Climb': 'Podjazd pod górę',
+  '25 min of gradually rising incline, focused on leg strength.': '25 min stopniowo rosnącego nachylenia, skupiony na sile nóg.',
+  'Incline 30': 'Nachylenie 30',
+  '12% incline, 4.8 km/h, 30 minutes. The classic incline walk.': '12% nachylenia, 4,8 km/h, 30 minut. Klasyczny marsz pod górę.',
+  '5K Prep – Week 1': 'Przygotowanie do 5 km – Tydzień 1',
   'Fat Burn': 'Spalanie tłuszczu',
   'HIIT Intervals': 'Interwały HIIT',
-  'Hill Climb': 'Podjazd pod górę',
   'Endurance Run': 'Bieg wytrzymałościowy',
   '5K Tempo': 'Tempo 5 km',
   'Custom Program': 'Własny program',
   'Create Program': 'Utwórz program',
 
-  // Historia i podsumowanie
+  // Historia i statystyki
+  'History & Statistics': 'Historia i statystyki',
+  'Week': 'Tydzień',
+  'Month': 'Miesiąc',
+  'Year': 'Rok',
+  'All': 'Wszystko',
+  'Count': 'Liczba',
+  'Active days': 'Aktywne dni',
+  'days': 'dni',
+  'Avg pace': 'Śr. tempo',
+  'Streak': 'Seria',
+  'Longest run': 'Najdłuższy bieg',
+  'Total': 'Łącznie',
+  'No workouts yet. Go for your first run!': 'Brak zapisanych treningów. Ruszaj na pierwszy bieg!',
   'Workout Summary': 'Podsumowanie treningu',
   'Save': 'Zapisz',
   'Discard': 'Odrzuć',
@@ -98,23 +131,54 @@ const Map<String, String> _plDict = {
   'Max HR': 'Maks. tętno',
 
   // Profil i ustawienia
+  'Profile & Settings': 'Profil i ustawienia',
   'Settings': 'Ustawienia',
   'Language': 'Język',
+  'System': 'Systemowy',
   'System default': 'Domyślny systemowy',
-  'Units': 'Jednostki',
-  'Metric (km/h)': 'Metryczne (km/h)',
-  'Imperial (mph)': 'Imperialne (mph)',
-  'Weight (kg)': 'Waga (kg)',
-  'Weekly Goal (km)': 'Cel tygodniowy (km)',
-  'Treadmill Protocol': 'Protokół bieżni',
-  'Auto': 'Auto',
+  'Türkçe': 'Polski',
+  'Weight': 'Waga',
+  'Height': 'Wzrost',
+  'Age': 'Wiek',
+  'yrs': 'lat',
+  'Goals': 'Cele',
+  'Weekly goal': 'Cel tygodniowy',
+  'Safety & control': 'Bezpieczeństwo i sterowanie',
+  'Speed limit': 'Limit prędkości',
+  'Speed step (+/-)': 'Skok prędkości (+/-)',
+  'Heart-rate zones': 'Strefy tętna',
+  'Manual incline': 'Ręczne nachylenie',
+  'My treadmill has manual incline': 'Moja bieżnia ma ręczne nachylenie',
+  'Turn on if incline is set by raising the front feet (treadmills without motorized incline)': 'Włącz, jeśli nachylenie ustawia się nóżkami z przodu (bieżnie bez silnika nachylenia)',
+  'My data': 'Moje dane',
+  'Import / back up data': 'Import / kopia zapasowa danych',
+  'FitShow treadmills': 'Bieżnie FitShow',
   'Treadmill speed in miles': 'Prędkość bieżni w milach',
-  'Export': 'Eksportuj',
-  'Export TCX': 'Eksportuj TCX',
-  'Export CSV': 'Eksportuj CSV',
+  'Turn on if the app speed differs from the treadmill display by 1.6x': 'Włącz, jeśli prędkość w aplikacji różni się od wyświetlacza bieżni 1,6x',
+  'Prefer FitShow protocol': 'Preferuj protokół FitShow',
+  'Use FitShow if the treadmill supports both FTMS and FitShow': 'Użyj FitShow, jeśli bieżnia obsługuje jednocześnie FTMS i FitShow',
+  'About': 'O aplikacji',
+  'StrideFree – an open, free controller app for Bluetooth FTMS and FitShow treadmills. No subscription, no ads, no locked features. Your data is stored only on this device.': 'StrideFree – otwarta, darmowa aplikacja do obsługi bieżni Bluetooth FTMS i FitShow. Bez subskrypcji, bez reklam i bez zablokowanych funkcji. Twoje dane są zapisywane wyłącznie na tym urządzeniu.',
+};
+
+const Map<String, String> _trFallbackDict = {
+  'Isınma': 'Rozgrzewka',
+  'Yağ yakımı': 'Spalanie tłuszczu',
+  'Aerobik': 'Aerobowa',
+  'Anaerobik': 'Anaerobowa',
+  'Maksimum': 'Maksymalna',
+  'Pt': 'Pn',
+  'Sa': 'Wt',
+  'Ça': 'Śr',
+  'Pe': 'Cz',
+  'Cu': 'Pt',
+  'Ct': 'So',
+  'Pz': 'Nd',
 };
 
 String tx(String tr, String en) {
-  if (appLang == AppLang.tr) return _plDict[en] ?? en;
+  if (appLang == AppLang.tr) {
+    return _plDict[en] ?? _trFallbackDict[tr] ?? en;
+  }
   return en;
 }
