@@ -1,13 +1,7 @@
 // FitShow özel Bluetooth protokolü (FTMS desteklemeyen FitShow modüllü bantlar).
-//
-// Paket:   0x02 | payload... | XOR(payload) | 0x03
-// Servis:  0xFFF0 (yazma 0xFFF2, bildirim 0xFFF1) — bazı modellerde 0xFFE0 (0xFFE1 / 0xFFE4)
-// Uygulama bant durumunu ~0.5 sn'de bir sorgular (0x51); bant hız/eğim/süre/nabız ile yanıt verir.
-//
-// Protokol bilgileri topluluk tarafından belgelenmiş davranışa dayanır; kod bu proje için
-// sıfırdan yazılmıştır.
 import 'dart:async';
 import 'dart:collection';
+import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
@@ -16,24 +10,20 @@ import 'devices.dart';
 import 'l10n.dart';
 import 'models.dart';
 
-// Komut grupları
 const fsInfo = 0x50;
 const fsStatus = 0x51;
 const fsControl = 0x53;
 
-// fsInfo alt komutları
 const fsInfoModel = 0x00;
 const fsInfoSpeed = 0x02;
 const fsInfoIncline = 0x03;
 
-// fsControl alt komutları
 const fsCtrlUser = 0x00;
 const fsCtrlStart = 0x01;
 const fsCtrlTarget = 0x02;
 const fsCtrlStop = 0x03;
 const fsCtrlPause = 0x06;
 
-// Bant durumları
 const fsStateNormal = 0;
 const fsStateEnd = 1;
 const fsStateStarting = 2;
@@ -47,24 +37,35 @@ final fitshowServices = [Guid('FFF0'), Guid('FFE0')];
 final _writeChars = [Guid('FFF2'), Guid('FFE1')];
 final _notifyChars = [Guid('FFF1'), Guid('FFE4')];
 
-/// Bir payload'u FitShow çerçevesine sarar.
-List<int> fsFrame(List<int> payload) {
+const List<int> _statusFrame = [0x02, fsStatus, fsStatus, 0x03];
+
+Uint8List fsFrame(List<int> payload) {
+  final len = payload.length;
+  final out = Uint8List(len + 3);
+  out[0] = 0x02;
   var x = 0;
-  for (final b in payload) {
+  for (var i = 0; i < len; i++) {
+    final b = payload[i] & 0xFF;
+    out[i + 1] = b;
     x ^= b;
   }
-  return [0x02, ...payload.map((b) => b & 0xFF), x & 0xFF, 0x03];
+  out[len + 1] = x & 0xFF;
+  out[len + 2] = 0x03;
+  return out;
 }
 
-/// Geçerli bir çerçeveyse payload'u döndürür, değilse null.
 List<int>? fsUnframe(List<int> data) {
-  if (data.length < 4 || data.first != 0x02 || data.last != 0x03) return null;
-  final payload = data.sublist(1, data.length - 2);
+  final len = data.length;
+  if (len < 4 || data[0] != 0x02 || data[len - 1] != 0x03) return null;
+  final payloadLen = len - 3;
+  final payload = Uint8List(payloadLen);
   var x = 0;
-  for (final b in payload) {
+  for (var i = 0; i < payloadLen; i++) {
+    final b = data[i + 1];
+    payload[i] = b;
     x ^= b;
   }
-  return x == data[data.length - 2] ? payload : null;
+  return x == data[len - 2] ? payload : null;
 }
 
 class FitShowStatus {
@@ -89,7 +90,6 @@ class FitShowStatus {
   });
 }
 
-/// 0x51 durum yanıtını çözer. [speedFactor] mil→km dönüşümü için (1 veya 1.609).
 FitShowStatus? parseFitShowStatus(List<int> p, {double speedFactor = 1}) {
   if (p.length < 2 || p[0] != fsStatus) return null;
   final state = p[1];
@@ -108,18 +108,19 @@ FitShowStatus? parseFitShowStatus(List<int> p, {double speedFactor = 1}) {
     heartRate: p[12],
   );
 }
-
 class FitShowTreadmill extends Treadmill {
   final BluetoothDevice device;
-  final double speedFactor; // bant mil gönderiyorsa 1.609
+  final double speedFactor;
   late BluetoothCharacteristic _tx;
   late BluetoothCharacteristic _rx;
+  late bool _withoutResponse;
   final _data = StreamController<TreadmillData>.broadcast();
   final _conn = StreamController<bool>.broadcast();
   final List<StreamSubscription> _subs = [];
   final Queue<List<int>> _queue = Queue();
-  Timer? _pump;
+  Timer? _pollTimer;
   bool _writing = false;
+  bool _disposed = false;
 
   int state = fsStateNormal;
   double _targetSpeed = 0;
@@ -137,7 +138,6 @@ class FitShowTreadmill extends Treadmill {
   @override
   Stream<bool> get connection => _conn.stream;
 
-  /// Zaten bağlı ve servisleri keşfedilmiş cihaz üzerinde kurulur.
   static Future<FitShowTreadmill?> tryAttach(
     BluetoothDevice device,
     List<BluetoothService> services, {
@@ -151,25 +151,31 @@ class FitShowTreadmill extends Treadmill {
         if (tx == null && _writeChars.contains(c.uuid)) tx = c;
         if (rx == null && _notifyChars.contains(c.uuid)) rx = c;
       }
+      if (tx != null && rx != null) break;
     }
     if (tx == null || rx == null) return null;
     final t = FitShowTreadmill._(device, miles ? 1.60934 : 1);
     t._tx = tx;
     t._rx = rx;
+    t._withoutResponse = tx.properties.writeWithoutResponse;
     await t._setup(age: age, weightKg: weightKg);
     return t;
   }
 
   Future<void> _setup({required int age, required double weightKg}) async {
-    maxSpeed = 12; // bant bildirene kadar güvenli varsayılan
+    maxSpeed = 12;
     minSpeed = 1;
     maxIncline = 0;
     supportsIncline = false;
 
     _subs.add(
       device.connectionState.listen((s) {
-        _conn.add(s == BluetoothConnectionState.connected);
-        if (s == BluetoothConnectionState.disconnected) _pump?.cancel();
+        if (!_conn.isClosed) {
+          _conn.add(s == BluetoothConnectionState.connected);
+        }
+        if (s == BluetoothConnectionState.disconnected) {
+          _pollTimer?.cancel();
+        }
       }),
     );
     _subs.add(_rx.onValueReceived.listen(_onPacket));
@@ -198,35 +204,46 @@ class FitShowTreadmill extends Treadmill {
     _send([fsInfo, fsInfoSpeed]);
     _send([fsInfo, fsInfoIncline]);
 
-    // Kuyruktaki komutları gönder; boşsa durumu sorgula.
-    _pump = Timer.periodic(const Duration(milliseconds: 250), (_) => _tick());
+    _pollTimer = Timer.periodic(
+      const Duration(milliseconds: 650),
+      (_) => _pollStatus(),
+    );
   }
 
-  var _pollCounter = 0;
-  Future<void> _tick() async {
-    if (_writing) return;
-    List<int>? next;
-    if (_queue.isNotEmpty) {
-      next = _queue.removeFirst();
-    } else if (++_pollCounter % 2 == 0) {
-      next = [fsStatus];
+  int _idleSkip = 0;
+  void _pollStatus() {
+    if (_disposed || _writing || _queue.isNotEmpty) return;
+    if (state != fsStateRunning && state != fsStateStarting) {
+      if ((++_idleSkip & 1) == 1) return;
     }
-    if (next == null) return;
+    _writeFrame(_statusFrame);
+  }
+
+  Future<void> _drainQueue() async {
+    if (_writing || _disposed) return;
+    while (_queue.isNotEmpty && !_disposed) {
+      final payload = _queue.removeFirst();
+      await _writeFrame(fsFrame(payload));
+    }
+  }
+
+  Future<void> _writeFrame(List<int> frame) async {
+    if (_writing || _disposed) return;
     _writing = true;
     try {
-      final frame = fsFrame(next);
-      await _tx.write(
-        frame,
-        withoutResponse: _tx.properties.writeWithoutResponse,
-      );
+      await _tx.write(frame, withoutResponse: _withoutResponse);
     } catch (e) {
       debugPrint('FitShow yazma hatası: $e');
+    } finally {
+      _writing = false;
+      if (_queue.isNotEmpty && !_disposed) {
+        unawaited(_drainQueue());
+      }
     }
-    _writing = false;
   }
 
   void _send(List<int> payload) {
-    // Aynı türden bekleyen hedef komutu varsa yenisiyle değiştir (sürekli bip sesini önler).
+    if (_disposed) return;
     if (payload.length >= 2 &&
         payload[0] == fsControl &&
         payload[1] == fsCtrlTarget) {
@@ -235,9 +252,13 @@ class FitShowTreadmill extends Treadmill {
       );
     }
     _queue.add(payload);
+    if (!_writing) {
+      unawaited(_drainQueue());
+    }
   }
 
   void _onPacket(List<int> raw) {
+    if (_disposed) return;
     final p = fsUnframe(raw);
     if (p == null || p.length < 2) return;
     if (p[0] == fsInfo) {
@@ -256,21 +277,21 @@ class FitShowTreadmill extends Treadmill {
     final st = parseFitShowStatus(p, speedFactor: speedFactor);
     if (st == null) return;
     state = st.state;
-    // Bant geri sayımdayken hız komutlarını yok sayar; RUNNING olunca hedefi uygula.
     if (state == fsStateRunning && _pendingTarget) {
       _pendingTarget = false;
       _sendTarget();
     }
-    _data.add(
-      TreadmillData(
-        speedKmh: st.speedKmh,
-        inclinePct: st.incline,
-        heartRate: st.heartRate > 0 ? st.heartRate : null,
-        elapsedS: st.elapsedS,
-        // Bazı modüller adım saymaz ve hep 0 gönderir; o zaman tahmin kullanılır.
-        steps: st.steps > 0 ? st.steps : null,
-      ),
-    );
+    if (!_data.isClosed) {
+      _data.add(
+        TreadmillData(
+          speedKmh: st.speedKmh,
+          inclinePct: st.incline,
+          heartRate: st.heartRate > 0 ? st.heartRate : null,
+          elapsedS: st.elapsedS,
+          steps: st.steps > 0 ? st.steps : null,
+        ),
+      );
+    }
   }
 
   void _sendTarget() {
@@ -321,13 +342,20 @@ class FitShowTreadmill extends Treadmill {
 
   @override
   Future<void> disconnect() async {
-    _pump?.cancel();
+    _disposed = true;
+    _pollTimer?.cancel();
+    _queue.clear();
     for (final s in _subs) {
       await s.cancel();
     }
+    _subs.clear();
     try {
       await device.disconnect();
     } catch (_) {}
-    _conn.add(false);
+    if (!_conn.isClosed) {
+      _conn.add(false);
+      await _conn.close();
+    }
+    if (!_data.isClosed) await _data.close();
   }
 }
