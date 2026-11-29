@@ -551,6 +551,7 @@ class _Metrics extends StatelessWidget {
           unit: '%',
           icon: Icons.terrain,
         ),
+         if (wc.settings.showHeartRate || hr != null)
       MetricTile(
         label: zone > 0
             ? tx('Nabız · ${zoneNames[zone]}', 'HR · ${zoneNames[zone]}')
