@@ -1,4 +1,4 @@
-// Bluetooth cihaz tarama ekranı (koşu bandı veya nabız bandı).
+// Ekran skanowania Bluetooth (bieżnia lub czujnik tętna).
 import 'dart:async';
 import 'dart:io' show Platform;
 
@@ -7,8 +7,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 
 import '../devices.dart';
-import '../l10n.dart';
 import '../fitshow.dart';
+import '../l10n.dart';
 
 enum ScanKind { treadmill, heartRate }
 
@@ -47,7 +47,9 @@ class _ScanSheetState extends State<_ScanSheet> {
           ? tx('Czujnik tętna', 'Heart-rate sensor')
           : null;
     }
-    if (uu.contains(ftmsService)) return tx('Zgodny z FTMS', 'FTMS compatible');
+    if (uu.contains(ftmsService)) {
+      return tx('Zgodny z FTMS', 'FTMS compatible');
+    }
     final n =
         (r.device.platformName.isNotEmpty
                 ? r.device.platformName
@@ -120,10 +122,14 @@ class _ScanSheetState extends State<_ScanSheet> {
                 'Brak uprawnienia Bluetooth. Wejdź w Ustawienia telefonu → Aplikacje → StrideFree → Uprawnienia i włącz „Urządzenia w pobliżu”.',
                 'Bluetooth permission missing. Enable Nearby devices in App Settings.',
               )
-            : tx('Nie udało się rozpocząć skanowania: $e', 'Could not start scan: $e'),
+            : tx(
+                'Nie udało się rozpocząć skanowania: $e',
+                'Could not start scan: $e',
+              ),
       );
     }
   }
+
   @override
   void dispose() {
     _sub?.cancel();
