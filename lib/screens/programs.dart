@@ -8,6 +8,16 @@ import '../state.dart';
 import '../widgets.dart';
 import 'workout.dart';
 
+String _plSegments(int n) {
+  if (n == 1) return '1 etap';
+  final mod10 = n % 10;
+  final mod100 = n % 100;
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) {
+    return '$n etapy';
+  }
+  return '$n etapów';
+}
+
 class ProgramsScreen extends StatelessWidget {
   const ProgramsScreen({super.key});
 
@@ -25,7 +35,7 @@ class ProgramsScreen extends StatelessWidget {
         padding: const EdgeInsets.fromLTRB(16, 0, 16, 96),
         children: [
           if (store.custom.isNotEmpty) ...[
-            _Header(tx('Programlarım', 'My programs')),
+            _Header(tx('Moje programy', 'My programs')),
             for (final p in store.custom) _ProgramCard(p),
           ],
           _Header(tx('Hazır programlar', 'Built-in programs')),
@@ -72,7 +82,7 @@ class _ProgramCard extends StatelessWidget {
                   ),
                   Text(
                     tx(
-                      '${(p.totalSec / 60).round()} dk · ~${p.estimatedKm.toStringAsFixed(1)} km',
+                      '${(p.totalSec / 60).round()} min · ~${p.estimatedKm.toStringAsFixed(1)} km',
                       '${(p.totalSec / 60).round()} min · ~${p.estimatedKm.toStringAsFixed(1)} km',
                     ),
                     style: TextStyle(color: cs.onSurfaceVariant),
@@ -124,12 +134,7 @@ void _showDetail(BuildContext context, WorkoutProgram p) {
                 children: [
                   Chip(
                     avatar: const Icon(Icons.timer, size: 16),
-                    label: Text(
-                      tx(
-                        '${(p.totalSec / 60).round()} dk',
-                        '${(p.totalSec / 60).round()} min',
-                      ),
-                    ),
+                    label: Text('${(p.totalSec / 60).round()} min'),
                   ),
                   Chip(
                     avatar: const Icon(Icons.straighten, size: 16),
@@ -139,7 +144,7 @@ void _showDetail(BuildContext context, WorkoutProgram p) {
                     avatar: const Icon(Icons.bolt, size: 16),
                     label: Text(
                       tx(
-                        'maks ${p.maxSpeed.toStringAsFixed(1)} km/s',
+                        'maks. ${p.maxSpeed.toStringAsFixed(1)} km/h',
                         'max ${p.maxSpeed.toStringAsFixed(1)} km/h',
                       ),
                     ),
@@ -147,10 +152,9 @@ void _showDetail(BuildContext context, WorkoutProgram p) {
                   Chip(
                     avatar: const Icon(Icons.view_week, size: 16),
                     label: Text(
-                      tx(
-                        '${p.segments.length} bölüm',
-                        '${p.segments.length} segments',
-                      ),
+                      appLang == AppLang.tr
+                          ? _plSegments(p.segments.length)
+                          : '${p.segments.length} segments',
                     ),
                   ),
                 ],
@@ -160,7 +164,7 @@ void _showDetail(BuildContext context, WorkoutProgram p) {
                 icon: const Icon(Icons.play_arrow_rounded),
                 label: Padding(
                   padding: const EdgeInsets.all(12),
-                  child: Text(tx('Programı başlat', 'Start program')),
+                  child: Text(tx('Uruchom program', 'Start program')),
                 ),
                 onPressed: () {
                   Navigator.pop(c);
@@ -175,8 +179,8 @@ void _showDetail(BuildContext context, WorkoutProgram p) {
                       icon: Icon(p.builtIn ? Icons.copy : Icons.edit),
                       label: Text(
                         p.builtIn
-                            ? tx('Kopyala & düzenle', 'Copy & edit')
-                            : tx('Düzenle', 'Edit'),
+                            ? tx('Kopiuj i edytuj', 'Copy & edit')
+                            : tx('Edytuj', 'Edit'),
                       ),
                       onPressed: () {
                         Navigator.pop(c);
@@ -222,7 +226,7 @@ void _openEditor(BuildContext context, WorkoutProgram? source) {
           ? 'c_${DateTime.now().microsecondsSinceEpoch}'
           : source.id,
       name: source.builtIn
-          ? tx('${source.name} (kopya)', '${source.name} (copy)')
+          ? tx('${source.name} (kopia)', '${source.name} (copy)')
           : source.name,
       description: source.description,
       segments: source.segments.map((s) => s.copy()).toList(),
@@ -233,7 +237,6 @@ void _openEditor(BuildContext context, WorkoutProgram? source) {
     MaterialPageRoute(builder: (_) => ProgramEditor(draft: draft)),
   );
 }
-
 class ProgramEditor extends StatefulWidget {
   final WorkoutProgram draft;
   const ProgramEditor({super.key, required this.draft});
@@ -251,9 +254,16 @@ class _ProgramEditorState extends State<ProgramEditor> {
   );
   WorkoutProgram get p => widget.draft;
 
+  @override
+  void dispose() {
+    name.dispose();
+    desc.dispose();
+    super.dispose();
+  }
+
   void _save() {
     p.name = name.text.trim().isEmpty
-        ? tx('Programım', 'My program')
+        ? tx('Mój program', 'My program')
         : name.text.trim();
     p.description = desc.text.trim();
     context.read<ProgramStore>().upsert(p);
@@ -304,7 +314,7 @@ class _ProgramEditorState extends State<ProgramEditor> {
           const SizedBox(height: 4),
           Text(
             tx(
-              'Toplam ${fmtDuration(p.totalSec)} · ~${p.estimatedKm.toStringAsFixed(2)} km',
+              'Łącznie ${fmtDuration(p.totalSec)} · ~${p.estimatedKm.toStringAsFixed(2)} km',
               'Total ${fmtDuration(p.totalSec)} · ~${p.estimatedKm.toStringAsFixed(2)} km',
             ),
             style: TextStyle(color: cs.onSurfaceVariant),
@@ -319,12 +329,12 @@ class _ProgramEditorState extends State<ProgramEditor> {
                     Row(
                       children: [
                         Text(
-                          tx('Bölüm ${i + 1}', 'Segment ${i + 1}'),
+                          tx('Etap ${i + 1}', 'Segment ${i + 1}'),
                           style: const TextStyle(fontWeight: FontWeight.w700),
                         ),
                         const Spacer(),
                         IconButton(
-                          tooltip: tx('Çoğalt', 'Duplicate'),
+                          tooltip: tx('Duplikuj', 'Duplicate'),
                           icon: const Icon(Icons.copy, size: 20),
                           onPressed: () => setState(
                             () =>
@@ -346,7 +356,7 @@ class _ProgramEditorState extends State<ProgramEditor> {
                       children: [
                         AdjustControl(
                           compact: true,
-                          label: tx('süre', 'time'),
+                          label: tx('czas', 'time'),
                           value: fmtDuration(p.segments[i].durationSec),
                           onMinus: () => setState(() {
                             final s = p.segments[i];
@@ -365,7 +375,7 @@ class _ProgramEditorState extends State<ProgramEditor> {
                         ),
                         AdjustControl(
                           compact: true,
-                          label: tx('km/s', 'km/h'),
+                          label: 'km/h',
                           value: p.segments[i].speed.toStringAsFixed(1),
                           onMinus: () => setState(
                             () => p.segments[i].speed =
@@ -378,7 +388,7 @@ class _ProgramEditorState extends State<ProgramEditor> {
                         ),
                         AdjustControl(
                           compact: true,
-                          label: tx('eğim %', 'incline %'),
+                          label: tx('nachylenie %', 'incline %'),
                           value: p.segments[i].incline.toStringAsFixed(0),
                           onMinus: () => setState(
                             () => p.segments[i].incline =
@@ -401,7 +411,7 @@ class _ProgramEditorState extends State<ProgramEditor> {
               Expanded(
                 child: OutlinedButton.icon(
                   icon: const Icon(Icons.add),
-                  label: Text(tx('Bölüm ekle', 'Add segment')),
+                  label: Text(tx('Dodaj etap', 'Add segment')),
                   onPressed: () => setState(
                     () => p.segments.add(
                       p.segments.isEmpty
@@ -415,7 +425,7 @@ class _ProgramEditorState extends State<ProgramEditor> {
               Expanded(
                 child: OutlinedButton.icon(
                   icon: const Icon(Icons.repeat),
-                  label: Text(tx('Interval ekle', 'Add intervals')),
+                  label: Text(tx('Dodaj interwały', 'Add intervals')),
                   onPressed: _addIntervals,
                 ),
               ),
@@ -449,25 +459,25 @@ class _IntervalDialogState extends State<_IntervalDialog> {
       ),
     );
     return AlertDialog(
-      title: Text(tx('Interval blok ekle', 'Add interval block')),
+      title: Text(tx('Dodaj blok interwałów', 'Add interval block')),
       content: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
           row(
-            tx('Tekrar', 'Repeats'),
+            tx('Powtórzenia', 'Repeats'),
             AdjustControl(
               compact: true,
-              label: tx('tur', 'reps'),
+              label: tx('rundy', 'reps'),
               value: '$reps',
               onMinus: () => setState(() => reps = (reps - 1).clamp(1, 30)),
               onPlus: () => setState(() => reps = (reps + 1).clamp(1, 30)),
             ),
           ),
           row(
-            tx('Hızlı', 'Fast'),
+            tx('Szybko', 'Fast'),
             AdjustControl(
               compact: true,
-              label: tx('km/s', 'km/h'),
+              label: 'km/h',
               value: fast.toStringAsFixed(1),
               onMinus: () =>
                   setState(() => fast = (fast - 0.5).clamp(1.0, 20.0)),
@@ -476,10 +486,10 @@ class _IntervalDialogState extends State<_IntervalDialog> {
             ),
           ),
           row(
-            tx('Hızlı süre', 'Fast time'),
+            tx('Czas szybkiego', 'Fast time'),
             AdjustControl(
               compact: true,
-              label: tx('sn', 's'),
+              label: 's',
               value: '$fastSec',
               onMinus: () =>
                   setState(() => fastSec = (fastSec - 15).clamp(15, 600)),
@@ -488,10 +498,10 @@ class _IntervalDialogState extends State<_IntervalDialog> {
             ),
           ),
           row(
-            tx('Yavaş', 'Slow'),
+            tx('Wolno', 'Slow'),
             AdjustControl(
               compact: true,
-              label: tx('km/s', 'km/h'),
+              label: 'km/h',
               value: slow.toStringAsFixed(1),
               onMinus: () =>
                   setState(() => slow = (slow - 0.5).clamp(1.0, 20.0)),
@@ -500,30 +510,30 @@ class _IntervalDialogState extends State<_IntervalDialog> {
             ),
           ),
           row(
-            tx('Yavaş süre', 'Slow time'),
+            tx('Czas wolnego', 'Slow time'),
             AdjustControl(
               compact: true,
-              label: tx('sn', 's'),
+              label: 's',
               value: '$slowSec',
               onMinus: () =>
-                  setState(() => slowSec = (slowSec - 15).clamp(15, 600)),
-              onPlus: () =>
-                  setState(() => slowSec = (slowSec + 15).clamp(15, 600)),
-            ),
-          ),
-        ],
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: Text(tx('Vazgeç', 'Cancel')),
-        ),
-        FilledButton(
-          onPressed: () =>
-              Navigator.pop(context, (reps, fastSec, fast, slowSec, slow)),
-          child: Text(tx('Ekle', 'Add')),
-        ),
-      ],
-    );
-  }
+setState(() => slowSec = (slowSec - 15).clamp(15, 600)),
+onPlus: () =>
+setState(() => slowSec = (slowSec + 15).clamp(15, 600)),
+),
+),
+],
+),
+actions: [
+TextButton(
+onPressed: () => Navigator.pop(context),
+child: Text(tx('Vazgeç', 'Cancel')),
+),
+FilledButton(
+onPressed: () =>
+Navigator.pop(context, (reps, fastSec, fast, slowSec, slow)),
+child: Text(tx('Dodaj', 'Add')),
+),
+],
+);
+}
 }
