@@ -278,6 +278,7 @@ class _DeviceCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final dev = context.watch<DeviceManager>();
+    final showHr = context.select<SettingsStore, bool>((s) => s.showHeartRate);
     final cs = Theme.of(context).colorScheme;
     final t = dev.treadmill;
     return Card(
@@ -356,41 +357,46 @@ class _DeviceCard extends StatelessWidget {
                 ],
               ),
             ),
-          const Divider(height: 1),
-          ListTile(
-            dense: true,
-            leading: Icon(
-              Icons.favorite,
-              color: dev.hrm != null ? Colors.redAccent : cs.onSurfaceVariant,
+                    if (showHr) ...[
+            const Divider(height: 1),
+            ListTile(
+              dense: true,
+              leading: Icon(
+                Icons.favorite,
+                color: dev.hrm != null ? Colors.redAccent : cs.onSurfaceVariant,
+              ),
+              title: Text(
+                dev.hrm?.name ??
+                    tx(
+                      'Nabız bandı (isteğe bağlı)',
+                      'Heart-rate strap (optional)',
+                    ),
+              ),
+              subtitle: dev.hrm != null
+                  ? Text('${dev.strapHr ?? '--'} bpm')
+                  : null,
+              trailing: dev.hrm != null
+                  ? TextButton(
+                      onPressed: dev.disconnectHrm,
+                      child: Text(tx('Ayır', 'Disconnect')),
+                    )
+                  : TextButton(
+                      onPressed: () async {
+                        final d = await showScanSheet(
+                          context,
+                          ScanKind.heartRate,
+                        );
+                        if (d != null) await dev.connectHrm(d);
+                      },
+                      child: Text(tx('Bağlan', 'Connect')),
+                    ),
             ),
-            title: Text(
-              dev.hrm?.name ??
-                  tx(
-                    'Nabız bandı (isteğe bağlı)',
-                    'Heart-rate strap (optional)',
-                  ),
-            ),
-            subtitle: dev.hrm != null
-                ? Text('${dev.strapHr ?? '--'} bpm')
-                : null,
-            trailing: dev.hrm != null
-                ? TextButton(
-                    onPressed: dev.disconnectHrm,
-                    child: Text(tx('Ayır', 'Disconnect')),
-                  )
-                : TextButton(
-                    onPressed: () async {
-                      final d = await showScanSheet(
-                        context,
-                        ScanKind.heartRate,
-                      );
-                      if (d != null) await dev.connectHrm(d);
-                    },
-                    child: Text(tx('Bağlan', 'Connect')),
-                  ),
-          ),
+          ],
         ],
       ),
     );
+  }
+}
+
   }
 }
