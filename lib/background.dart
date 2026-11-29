@@ -10,6 +10,7 @@ final bool _isAndroid = !kIsWeb && Platform.isAndroid;
 class WorkoutBackground {
   static bool _initialized = false;
   static bool _running = false;
+  static String? _lastTitle;
   static String? _lastText;
 
   static void _init() {
@@ -30,7 +31,7 @@ class WorkoutBackground {
       ),
       foregroundTaskOptions: ForegroundTaskOptions(
         eventAction: ForegroundTaskEventAction.nothing(),
-        allowWakeLock: false,
+        allowWakeLock: true,
         stopWithTask: true,
       ),
     );
@@ -45,6 +46,7 @@ class WorkoutBackground {
       if (perm != NotificationPermission.granted) {
         await FlutterForegroundTask.requestNotificationPermission();
       }
+      _lastTitle = title;
       _lastText = text;
       if (_running || await FlutterForegroundTask.isRunningService) {
         _running = true;
@@ -67,7 +69,9 @@ class WorkoutBackground {
   }
 
   static Future<void> update(String title, String text) async {
-    if (!_isAndroid || !_initialized || !_running || _lastText == text) return;
+    if (!_isAndroid || !_initialized || !_running) return;
+    if (_lastTitle == title && _lastText == text) return;
+    _lastTitle = title;
     _lastText = text;
     try {
       await FlutterForegroundTask.updateService(
@@ -80,6 +84,7 @@ class WorkoutBackground {
   static Future<void> stop() async {
     if (!_isAndroid || !_initialized) return;
     _running = false;
+    _lastTitle = null;
     _lastText = null;
     try {
       await FlutterForegroundTask.stopService();
