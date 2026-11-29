@@ -4,6 +4,7 @@
 //   Text(tx('Başla', 'Start'))
 // BuildContext gerektirmez; model, istatistik ve bildirim kodunda da çalışır.
 // Dil değişince uygulama ağacı yeniden kurulur (bkz. main.dart).
+
 import 'dart:ui' show PlatformDispatcher;
 
 enum AppLang { tr, en }
@@ -158,8 +159,10 @@ const Map<String, String> _plDict = {
   'Manual incline': 'Ręczne nachylenie',
   'My treadmill has manual incline': 'Moja bieżnia ma ręczne nachylenie',
   'Turn on if incline is set by raising the front feet (treadmills without motorized incline)': 'Włącz, jeśli nachylenie ustawia się nóżkami z przodu (bieżnie bez silnika nachylenia)',
+  'To measure: with the feet attached, subtract the rear end height from the front end height, divide by the treadmill length and multiply by 100. Example: 5 cm difference, 100 cm length → 5 / 100 × 100 = 5% (e.g. Relax RL-890: the maker specifies 5 cm manual incline).': 'Jak zmierzyć: przy rozłożonych nóżkach odejmij wysokość tyłu od wysokości przodu, podziel przez długość bieżni i pomnóż przez 100. Przykład: 5 cm różnicy, 100 cm długości → 5 / 100 × 100 = 5%.',
   'My data': 'Moje dane',
   'Import / back up data': 'Import / kopia zapasowa danych',
+  'Strava, Apple Health, TCX, GPX, CSV · back up / restore': 'Strava, Apple Health, TCX, GPX, CSV · kopia / przywracanie',
   'FitShow treadmills': 'Bieżnie FitShow',
   'Treadmill speed in miles': 'Prędkość bieżni w milach',
   'Turn on if the app speed differs from the treadmill display by 1.6x': 'Włącz, jeśli prędkość w aplikacji różni się od wyświetlacza bieżni 1,6x',
@@ -170,6 +173,12 @@ const Map<String, String> _plDict = {
 };
 
 const Map<String, String> _dynamicTokens = {
+  'Zone ': 'Strefa ',
+  'Isınma': 'Rozgrzewka',
+  'Yağ yakımı': 'Spalanie tłuszczu',
+  'Aerobik': 'Aerobowa',
+  'Anaerobik': 'Anaerobowa',
+  'Maksimum': 'Maksymalna',
   'Warm up': 'Rozgrzewka',
   'Fat burn': 'Spalanie tłuszczu',
   'Aerobic': 'Aerobowa',
