@@ -128,21 +128,63 @@ class SettingsScreen extends StatelessWidget {
                 ),
               ),
               value: s.smoothSpeedRamp,
-              onChanged: (v) => s.setNaturalSpeed(ramp: v),
+              onChanged: s.setSmoothRamp,
             ),
-            SwitchListTile(
-              contentPadding: EdgeInsets.zero,
-              title: Text(
-                tx('Naturalne wahania prędkości', 'Natural pace variations'),
+          ]),
+          _Section(tx('Generator AI (paczki treningów)', 'AI Generator (packs)'), [
+            SegmentedButton<String>(
+              segments: const [
+                ButtonSegment(value: 'gemini', label: Text('Google Gemini')),
+                ButtonSegment(value: 'openai', label: Text('OpenAI / Inne')),
+              ],
+              selected: {s.aiProvider},
+              onSelectionChanged: (v) => s.setAi(provider: v.first),
+            ),
+            const SizedBox(height: 10),
+            TextFormField(
+              initialValue: s.aiApiKey,
+              obscureText: true,
+              decoration: InputDecoration(
+                labelText: tx('Klucz API', 'API Key'),
+                hintText: s.aiProvider == 'gemini' ? 'AIza...' : 'sk-...',
+                border: const OutlineInputBorder(),
               ),
-              subtitle: Text(
-                tx(
-                  'Delikatne, losowe zmiany (±0,1–0,4 km/h) jak podczas biegu w terenie',
-                  'Subtle random shifts (±0.1–0.4 km/h) to mimic outdoor running',
+              onChanged: (v) => s.setAi(apiKey: v.trim()),
+            ),
+            const SizedBox(height: 8),
+            TextFormField(
+              initialValue: s.aiModel,
+              decoration: InputDecoration(
+                labelText: tx('Model (opcjonalnie)', 'Model (optional)'),
+                hintText: s.aiProvider == 'gemini'
+                    ? 'gemini-2.5-flash'
+                    : 'gpt-4o-mini',
+                border: const OutlineInputBorder(),
+              ),
+              onChanged: (v) => s.setAi(model: v.trim()),
+            ),
+            if (s.aiProvider != 'gemini') ...[
+              const SizedBox(height: 8),
+              TextFormField(
+                initialValue: s.aiBaseUrl,
+                decoration: InputDecoration(
+                  labelText: tx(
+                    'Adres API (opcjonalnie, np. OpenRouter/Groq)',
+                    'Base URL (optional, e.g. OpenRouter/Groq)',
+                  ),
+                  hintText: 'https://api.openai.com/v1',
+                  border: const OutlineInputBorder(),
                 ),
+                onChanged: (v) => s.setAi(baseUrl: v.trim()),
               ),
-              value: s.naturalSpeedVariation,
-              onChanged: (v) => s.setNaturalSpeed(variation: v),
+            ],
+            const SizedBox(height: 6),
+            Text(
+              tx(
+                'Klucz zapisywany jest wyłącznie na tym urządzeniu. Darmowy klucz wygenerujesz w Google AI Studio (aistudio.google.com).',
+                'Your key stays only on this device. Free keys are available at Google AI Studio (aistudio.google.com).',
+              ),
+              style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
             ),
           ]),
           _Section(tx('Czujnik tętna', 'Heart-rate sensor'), [
