@@ -1,10 +1,9 @@
 # Web demosunu (Demo modu tarayıcıda çalışır) GitHub Pages'e yayınlar.
 # main'e her push'ta yeniden derlenir: https://alisenn.github.io/stridefree/
+# Web demosunu (Demo modu tarayıcıda çalışır) GitHub Pages'e yayınlar.
 name: Web demo
 
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
