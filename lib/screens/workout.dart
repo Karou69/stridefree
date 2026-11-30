@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../l10n.dart';
@@ -46,6 +47,18 @@ class WorkoutScreen extends StatefulWidget {
 
 class _WorkoutScreenState extends State<WorkoutScreen> {
   bool _leaving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+  }
+
+  @override
+  void dispose() {
+    SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    super.dispose();
+  }
 
   Future<void> _confirmStop(BuildContext context) async {
     final wc = context.read<WorkoutController>();
@@ -131,7 +144,7 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
     }
 
     final paused = state == RunState.paused;
-    final btnHeight = isLandscape ? 46.0 : 60.0;
+    final btnHeight = isLandscape ? 44.0 : 56.0;
 
     return PopScope(
       canPop: false,
@@ -155,7 +168,7 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
               const liveStats = _LiveWorkoutStats();
               const controls = _Controls();
               return ListView(
-                padding: EdgeInsets.fromLTRB(16, isLandscape ? 6 : 0, 16, 12),
+                padding: EdgeInsets.fromLTRB(16, isLandscape ? 8 : 0, 16, 12),
                 children: [
                   _WorkoutHeader(compact: isLandscape),
                   SizedBox(height: isLandscape ? 6 : 12),
@@ -179,60 +192,44 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
           ),
         ),
         bottomNavigationBar: SafeArea(
-          child: Padding(
-            padding: EdgeInsets.fromLTRB(16, 4, 16, isLandscape ? 6 : 12),
+          child: Container(
+            padding: EdgeInsets.fromLTRB(16, 6, 16, isLandscape ? 8 : 12),
+            decoration: const BoxDecoration(
+              border: Border(
+                top: BorderSide(color: Color(0xFF1A1A1A), width: 1),
+              ),
+            ),
             child: Row(
+              mainAxisAlignment: isLandscape
+                  ? MainAxisAlignment.end
+                  : MainAxisAlignment.spaceBetween,
               children: [
-                Expanded(
-                  child: SizedBox(
+                if (isLandscape)
+                  SizedBox(
+                    width: 180,
                     height: btnHeight,
-                    child: FilledButton.icon(
-                      style: FilledButton.styleFrom(
-                        backgroundColor: paused
-                            ? cs.primary
-                            : cs.secondaryContainer,
-                        foregroundColor: paused
-                            ? cs.onPrimary
-                            : cs.onSecondaryContainer,
-                      ),
-                      icon: Icon(
-                        paused ? Icons.play_arrow_rounded : Icons.pause_rounded,
-                        size: isLandscape ? 24 : 30,
-                      ),
-                      label: Text(
-                        paused ? tx('Wznów', 'Resume') : tx('Pauza', 'Pause'),
-                        style: TextStyle(fontSize: isLandscape ? 16 : 18),
-                      ),
-                      onPressed: () async {
-                        final ok = await wc.togglePause();
-                        if (!ok && context.mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(
-                              content: Text(
-                                tx(
-                                  'Bieżnia nie jest połączona. Możesz wznowić po ponownym połączeniu.',
-                                  'Treadmill not connected. You can resume once it reconnects.',
-                                ),
-                              ),
-                            ),
-                          );
-                        }
-                      },
+                    child: _pauseBtn(context, wc, cs, paused, isLandscape),
+                  )
+                else
+                  Expanded(
+                    child: SizedBox(
+                      height: btnHeight,
+                      child: _pauseBtn(context, wc, cs, paused, isLandscape),
                     ),
                   ),
-                ),
                 const SizedBox(width: 12),
                 SizedBox(
+                  width: isLandscape ? 160 : null,
                   height: btnHeight,
                   child: FilledButton.icon(
                     style: FilledButton.styleFrom(
                       backgroundColor: cs.errorContainer,
                       foregroundColor: cs.onErrorContainer,
                     ),
-                    icon: Icon(Icons.stop_rounded, size: isLandscape ? 24 : 30),
+                    icon: Icon(Icons.stop_rounded, size: isLandscape ? 22 : 28),
                     label: Text(
                       tx('Zakończ', 'Finish'),
-                      style: TextStyle(fontSize: isLandscape ? 16 : 18),
+                      style: TextStyle(fontSize: isLandscape ? 15 : 17),
                     ),
                     onPressed: () => _confirmStop(context),
                   ),
@@ -244,6 +241,42 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
       ),
     );
   }
+
+  Widget _pauseBtn(
+    BuildContext context,
+    WorkoutController wc,
+    ColorScheme cs,
+    bool paused,
+    bool isLandscape,
+  ) => FilledButton.icon(
+    style: FilledButton.styleFrom(
+      backgroundColor: paused ? cs.primary : cs.secondaryContainer,
+      foregroundColor: paused ? cs.onPrimary : cs.onSecondaryContainer,
+    ),
+    icon: Icon(
+      paused ? Icons.play_arrow_rounded : Icons.pause_rounded,
+      size: isLandscape ? 22 : 28,
+    ),
+    label: Text(
+      paused ? tx('Wznów', 'Resume') : tx('Pauza', 'Pause'),
+      style: TextStyle(fontSize: isLandscape ? 15 : 17),
+    ),
+    onPressed: () async {
+      final ok = await wc.togglePause();
+      if (!ok && context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              tx(
+                'Bieżnia nie jest połączona. Możesz wznowić po ponownym połączeniu.',
+                'Treadmill not connected. You can resume once it reconnects.',
+              ),
+            ),
+          ),
+        );
+      }
+    },
+  );
 }
 
 class _WorkoutHeader extends StatelessWidget {
@@ -367,7 +400,7 @@ class _LiveWorkoutStats extends StatefulWidget {
 
 class _LiveWorkoutStatsState extends State<_LiveWorkoutStats> {
   bool _showPaceHero = false;
-  bool _showTrack = false;
+  MetricDetail? _activeDetail;
 
   @override
   Widget build(BuildContext context) {
@@ -394,9 +427,7 @@ class _LiveWorkoutStatsState extends State<_LiveWorkoutStats> {
             children: [
               Expanded(
                 child: _Hero(
-                  label: paused
-                      ? tx('PAUZA', 'PAUSED')
-                      : tx('CZAS', 'TIME'),
+                  label: paused ? tx('PAUZA', 'PAUSED') : tx('CZAS', 'TIME'),
                   value: fmtDuration(wc.elapsed),
                   sub: remainingTotal != null
                       ? tx(
@@ -436,12 +467,22 @@ class _LiveWorkoutStatsState extends State<_LiveWorkoutStats> {
             ],
           ),
           SizedBox(height: isLandscape ? 6 : 12),
-          if (_showTrack)
-            Track400View(
+          if (_activeDetail != null)
+            MetricDetailPanel(
+              detail: _activeDetail!,
               distanceM: wc.distanceM,
               speedKmh: wc.speed,
+              kcal: wc.kcal,
+              elapsedSec: wc.elapsed,
+              steps: wc.steps.round(),
+              stepsEstimated: wc.stepsEstimated,
+              elevationM: wc.elevationM,
+              inclinePct: wc.incline,
               hr: hr,
-              onExitTrack: () => setState(() => _showTrack = false),
+              maxHr: settings.maxHr,
+              hrZone: zone,
+              heightCm: settings.heightCm,
+              onClose: () => setState(() => _activeDetail = null),
             )
           else
             _Metrics(
@@ -449,7 +490,7 @@ class _LiveWorkoutStatsState extends State<_LiveWorkoutStats> {
               hr: hr,
               zone: zone,
               compact: isLandscape,
-              onTapDistance: () => setState(() => _showTrack = true),
+              onOpenDetail: (d) => setState(() => _activeDetail = d),
             ),
         ],
       ),
@@ -514,14 +555,20 @@ class _Metrics extends StatelessWidget {
   final int? hr;
   final int zone;
   final bool compact;
-  final VoidCallback? onTapDistance;
+  final ValueChanged<MetricDetail> onOpenDetail;
   const _Metrics({
     required this.wc,
     required this.hr,
     required this.zone,
     this.compact = false,
-    this.onTapDistance,
+    required this.onOpenDetail,
   });
+
+  Widget _tap(MetricDetail detail, Widget child) => GestureDetector(
+    behavior: HitTestBehavior.opaque,
+    onTap: () => onOpenDetail(detail),
+    child: child,
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -529,32 +576,40 @@ class _Metrics extends StatelessWidget {
       (d) => d.treadmill?.supportsIncline ?? false,
     );
     final tiles = [
-      GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: onTapDistance,
-        child: MetricTile(
+      _tap(
+        MetricDetail.track,
+        MetricTile(
           label: tx('Dystans · tor', 'Distance · track'),
           value: (wc.distanceM / 1000).toStringAsFixed(2),
           unit: 'km',
           icon: Icons.stadium_outlined,
         ),
       ),
-      MetricTile(
-        label: tx('Kalorie', 'Calories'),
-        value: wc.kcal.toStringAsFixed(0),
-        unit: 'kcal',
-        icon: Icons.local_fire_department,
+      _tap(
+        MetricDetail.calories,
+        MetricTile(
+          label: tx('Kalorie · jedz.', 'Calories · info'),
+          value: wc.kcal.toStringAsFixed(0),
+          unit: 'kcal',
+          icon: Icons.local_fire_department,
+        ),
       ),
-      MetricTile(
-        label: tx('Kroki', 'Steps'),
-        value: fmtSteps(wc.steps.round(), estimated: wc.stepsEstimated),
-        icon: Icons.directions_walk,
+      _tap(
+        MetricDetail.steps,
+        MetricTile(
+          label: tx('Kroki · rytm', 'Steps · spm'),
+          value: fmtSteps(wc.steps.round(), estimated: wc.stepsEstimated),
+          icon: Icons.directions_walk,
+        ),
       ),
-      MetricTile(
-        label: tx('Tempo', 'Pace'),
-        value: fmtPace(wc.paceMinPerKm),
-        unit: '/km',
-        icon: Icons.speed,
+      _tap(
+        MetricDetail.pace,
+        MetricTile(
+          label: tx('Tempo · prognoza', 'Pace · splits'),
+          value: fmtPace(wc.paceMinPerKm),
+          unit: '/km',
+          icon: Icons.speed,
+        ),
       ),
       if (!wc.settings.manualInclineEnabled && supportsIncline)
         MetricTile(
@@ -564,20 +619,26 @@ class _Metrics extends StatelessWidget {
           icon: Icons.terrain,
         ),
       if (wc.settings.showHeartRate || hr != null)
-        MetricTile(
-          label: zone > 0
-              ? tx('Tętno · ${zoneNames[zone]}', 'HR · ${zoneNames[zone]}')
-              : tx('Tętno', 'Heart rate'),
-          value: hr?.toString() ?? '--',
-          unit: 'bpm',
-          icon: Icons.favorite,
-          color: zone > 0 ? zoneColors[zone] : null,
+        _tap(
+          MetricDetail.heartRate,
+          MetricTile(
+            label: zone > 0
+                ? tx('Tętno · ${zoneNames[zone]}', 'HR · ${zoneNames[zone]}')
+                : tx('Tętno · strefy', 'HR · zones'),
+            value: hr?.toString() ?? '--',
+            unit: 'bpm',
+            icon: Icons.favorite,
+            color: zone > 0 ? zoneColors[zone] : null,
+          ),
         ),
-      MetricTile(
-        label: tx('Wznios', 'Elevation'),
-        value: wc.elevationM.toStringAsFixed(0),
-        unit: 'm',
-        icon: Icons.landscape,
+      _tap(
+        MetricDetail.elevation,
+        MetricTile(
+          label: tx('Wznios · piętra', 'Elev. · floors'),
+          value: wc.elevationM.toStringAsFixed(0),
+          unit: 'm',
+          icon: Icons.landscape,
+        ),
       ),
     ];
     return GridView(

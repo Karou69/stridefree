@@ -5,6 +5,433 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'l10n.dart';
+import 'models.dart';
+import 'widgets.dart';
+
+enum MetricDetail { track, calories, pace, steps, elevation, heartRate }
+
+class MetricDetailPanel extends StatelessWidget {
+  final MetricDetail detail;
+  final double distanceM;
+  final double speedKmh;
+  final double kcal;
+  final int elapsedSec;
+  final int steps;
+  final bool stepsEstimated;
+  final double elevationM;
+  final double inclinePct;
+  final int? hr;
+  final int maxHr;
+  final int hrZone;
+  final double heightCm;
+  final VoidCallback onClose;
+
+  const MetricDetailPanel({
+    super.key,
+    required this.detail,
+    required this.distanceM,
+    required this.speedKmh,
+    required this.kcal,
+    required this.elapsedSec,
+    required this.steps,
+    required this.stepsEstimated,
+    required this.elevationM,
+    required this.inclinePct,
+    required this.hr,
+    required this.maxHr,
+    required this.hrZone,
+    required this.heightCm,
+    required this.onClose,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    if (detail == MetricDetail.track) {
+      return Track400View(
+        distanceM: distanceM,
+        speedKmh: speedKmh,
+        hr: hr,
+        onExitTrack: onClose,
+      );
+    }
+
+    final cs = Theme.of(context).colorScheme;
+    final (icon, title, body) = switch (detail) {
+      MetricDetail.calories => (
+        Icons.local_fire_department,
+        tx('Spalanie · ekwiwalenty', 'Burn · food equivalents'),
+        _caloriesBody(cs),
+      ),
+      MetricDetail.pace => (
+        Icons.speed,
+        tx('Tempo · prognoza czasów', 'Pace · finish projections'),
+        _paceBody(cs),
+      ),
+      MetricDetail.steps => (
+        Icons.directions_walk,
+        tx('Kroki · kadencja i krok', 'Steps · cadence & stride'),
+        _stepsBody(cs),
+      ),
+      MetricDetail.elevation => (
+        Icons.landscape,
+        tx('Wznios · piętra i szczyty', 'Elevation · floors & peaks'),
+        _elevationBody(cs),
+      ),
+      MetricDetail.heartRate => (
+        Icons.favorite,
+        tx('Tętno · strefy wysiłku', 'Heart rate · live zones'),
+        _hrBody(cs),
+      ),
+      MetricDetail.track => (Icons.stadium_outlined, '', const SizedBox()),
+    };
+
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: const Color(0xFF0A0A0D),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: cs.outlineVariant.withValues(alpha: 0.3)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Icon(icon, size: 16, color: cs.primary),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  title,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: cs.onSurfaceVariant,
+                  ),
+                ),
+              ),
+              InkWell(
+                onTap: onClose,
+                borderRadius: BorderRadius.circular(8),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 3,
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.grid_view_rounded,
+                        size: 14,
+                        color: cs.primary,
+                      ),
+                      const SizedBox(width: 4),
+                      Text(
+                        tx('Kafelki', 'Tiles'),
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          color: cs.primary,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          body,
+        ],
+      ),
+    );
+  }
+
+  Widget _caloriesBody(ColorScheme cs) {
+    final kcalPerMin = elapsedSec >= 10 ? kcal / (elapsedSec / 60) : 0.0;
+    final items = [
+      ('🍌', tx('Banan', 'Banana'), kcal / 90),
+      ('🍫', tx('Kostka czekolady', 'Choc. square'), kcal / 27),
+      ('🍩', tx('Pączek', 'Donut'), kcal / 290),
+      ('🍕', tx('Kawałek pizzy', 'Pizza slice'), kcal / 280),
+    ];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Text(
+              '${kcal.toStringAsFixed(0)} kcal',
+              style: const TextStyle(
+                fontSize: 22,
+                fontWeight: FontWeight.w800,
+                fontFeatures: [FontFeature.tabularFigures()],
+              ),
+            ),
+            Text(
+              '${kcalPerMin.toStringAsFixed(1)} kcal/min',
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w700,
+                color: cs.primary,
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            for (final (emoji, name, qty) in items)
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 6,
+                ),
+                decoration: BoxDecoration(
+                  color: cs.surfaceContainerLow,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: cs.surfaceContainerHighest),
+                ),
+                child: Text(
+                  '$emoji ${qty.toStringAsFixed(1)}× $name',
+                  style: const TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _paceBody(ColorScheme cs) {
+    final curPace = speedKmh >= 0.5 ? 60 / speedKmh : null;
+    final avgPace = (distanceM >= 20 && elapsedSec > 0)
+        ? (elapsedSec / 60) / (distanceM / 1000)
+        : null;
+    final basePace = curPace ?? avgPace;
+    final splits = [
+      ('1 km', 1.0),
+      ('3 km', 3.0),
+      ('5 km', 5.0),
+      ('10 km', 10.0),
+      ('21.1 km', 21.097),
+    ];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Text(
+              '${tx('Aktualne', 'Current')}: ${fmtPace(curPace)} /km',
+              style: TextStyle(
+                fontWeight: FontWeight.w700,
+                color: cs.primary,
+              ),
+            ),
+            const Spacer(),
+            Text(
+              '${tx('Średnie', 'Avg')}: ${fmtPace(avgPace)} /km',
+              style: TextStyle(fontSize: 12.5, color: cs.onSurfaceVariant),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            for (final (label, km) in splits)
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 6,
+                ),
+                decoration: BoxDecoration(
+                  color: cs.surfaceContainerLow,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: cs.surfaceContainerHighest),
+                ),
+                child: Text(
+                  '$label · ${basePace == null ? '--:--' : fmtDuration((basePace * 60 * km).round())}',
+                  style: const TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                    fontFeatures: [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _stepsBody(ColorScheme cs) {
+    final strideM = speedKmh >= 0.5 ? strideLengthM(heightCm, speedKmh) : 0.0;
+    final liveSpm = (speedKmh >= 0.5 && strideM > 0)
+        ? ((speedKmh / 3.6) / strideM * 60).round()
+        : 0;
+    final avgSpm = elapsedSec >= 10 ? (steps / (elapsedSec / 60)).round() : 0;
+    final pct10k = (steps / 10000).clamp(0.0, 1.0);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Text(
+              '${fmtSteps(steps, estimated: stepsEstimated)} ${tx('kroków', 'steps')}',
+              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+            ),
+            Text(
+              '$liveSpm spm (${tx('śr.', 'avg')} $avgSpm)',
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w700,
+                color: cs.primary,
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        Text(
+          '${tx('Długość kroku', 'Stride length')}: ${(strideM * 100).round()} cm · ${tx('Cel 10 000', '10k goal')}: ${(pct10k * 100).round()}%',
+          style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
+        ),
+        const SizedBox(height: 6),
+        LinearProgressIndicator(
+          value: pct10k,
+          minHeight: 7,
+          borderRadius: BorderRadius.circular(4),
+        ),
+      ],
+    );
+  }
+
+  Widget _elevationBody(ColorScheme cs) {
+    final floors = (elevationM / 3).floor();
+    final targets = [
+      (tx('Pałac Kultury', 'Palace of Culture'), 237.0),
+      (tx('Wieża Eiffla', 'Eiffel Tower'), 300.0),
+      ('Giewont', 1895.0),
+    ];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Text(
+              '${elevationM.toStringAsFixed(0)} m · $floors ${tx('pięter', 'floors')}',
+              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+            ),
+            Text(
+              '${tx('Nachylenie', 'Incline')}: ${inclinePct.toStringAsFixed(1)}%',
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w700,
+                color: cs.primary,
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        for (final (name, h) in targets) ...[
+          Row(
+            children: [
+              Expanded(
+                child: Text(name, style: const TextStyle(fontSize: 12)),
+              ),
+              Text(
+                '${(elevationM / h * 100).clamp(0, 999).round()}% (${h.toInt()} m)',
+                style: TextStyle(fontSize: 11.5, color: cs.onSurfaceVariant),
+              ),
+            ],
+          ),
+          const SizedBox(height: 3),
+          LinearProgressIndicator(
+            value: (elevationM / h).clamp(0.0, 1.0),
+            minHeight: 5,
+            borderRadius: BorderRadius.circular(3),
+          ),
+          const SizedBox(height: 6),
+        ],
+      ],
+    );
+  }
+
+  Widget _hrBody(ColorScheme cs) {
+    final pctMax = (hr != null && hr! > 0 && maxHr > 0)
+        ? (hr! / maxHr * 100).round()
+        : 0;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Text(
+              '${hr ?? '--'} bpm ($pctMax% HRmax)',
+              style: TextStyle(
+                fontSize: 18,
+                fontWeight: FontWeight.w800,
+                color: hrZone > 0 ? zoneColors[hrZone] : cs.onSurface,
+              ),
+            ),
+            Text(
+              hrZone > 0 ? '${tx('Strefa', 'Zone')} $hrZone · ${zoneNames[hrZone]}' : '—',
+              style: TextStyle(fontSize: 13, color: cs.onSurfaceVariant),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            for (var z = 1; z <= 5; z++)
+              Expanded(
+                child: Container(
+                  margin: EdgeInsets.only(right: z < 5 ? 4 : 0),
+                  padding: const EdgeInsets.symmetric(vertical: 6),
+                  decoration: BoxDecoration(
+                    color: z == hrZone
+                        ? zoneColors[z]
+                        : zoneColors[z].withValues(alpha: 0.2),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Column(
+                    children: [
+                      Text(
+                        'Z$z',
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w800,
+                          color: z == hrZone ? Colors.black : Colors.white70,
+                        ),
+                      ),
+                      Text(
+                        '${(maxHr * (0.4 + z * 0.1)).round()}+',
+                        style: TextStyle(
+                          fontSize: 10,
+                          color: z == hrZone ? Colors.black87 : Colors.white54,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ],
+    );
+  }
+}
 
 class Track400View extends StatefulWidget {
   final double distanceM;

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
+import '../ai_generator.dart';
 import '../l10n.dart';
 import '../models.dart';
 import '../state.dart';
@@ -26,7 +27,16 @@ class ProgramsScreen extends StatelessWidget {
     final store = context.watch<ProgramStore>();
     final builtIn = builtInPrograms;
     return Scaffold(
-      appBar: AppBar(title: Text(tx('Programy', 'Programs'))),
+      appBar: AppBar(
+        title: Text(tx('Programy', 'Programs')),
+        actions: [
+          TextButton.icon(
+            icon: const Icon(Icons.auto_awesome),
+            label: Text(tx('Paczka AI', 'AI Pack')),
+            onPressed: () => _openAiPackGenerator(context),
+          ),
+        ],
+      ),
       floatingActionButton: FloatingActionButton.extended(
         icon: const Icon(Icons.add),
         label: Text(tx('Nowy program', 'New program')),
@@ -63,6 +73,267 @@ class ProgramsScreen extends StatelessWidget {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+void _openAiPackGenerator(BuildContext context) {
+  showModalBottomSheet(
+    context: context,
+    showDragHandle: true,
+    isScrollControlled: true,
+    builder: (_) => _AiPackSheet(parentContext: context),
+  );
+}
+
+class _AiPackSheet extends StatefulWidget {
+  final BuildContext parentContext;
+  const _AiPackSheet({required this.parentContext});
+
+  @override
+  State<_AiPackSheet> createState() => _AiPackSheetState();
+}
+
+class _AiPackSheetState extends State<_AiPackSheet> {
+  final _promptCtrl = TextEditingController();
+  late final TextEditingController _keyCtrl;
+  int _count = 4;
+  bool _busy = false;
+  String? _error;
+  List<WorkoutProgram>? _preview;
+
+  @override
+  void initState() {
+    super.initState();
+    _keyCtrl = TextEditingController(
+      text: widget.parentContext.read<SettingsStore>().aiApiKey,
+    );
+  }
+
+  @override
+  void dispose() {
+    _promptCtrl.dispose();
+    _keyCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _generate() async {
+    final settings = widget.parentContext.read<SettingsStore>();
+    final key = _keyCtrl.text.trim();
+    if (key != settings.aiApiKey) {
+      settings.setAi(apiKey: key);
+    }
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final list = await generateWorkoutPack(
+        provider: settings.aiProvider,
+        apiKey: key,
+        model: settings.aiModel,
+        baseUrl: settings.aiBaseUrl,
+        prompt: _promptCtrl.text,
+        count: _count,
+        speedLimit: settings.speedLimit,
+        manualIncline: settings.manualInclineEnabled,
+        manualInclinePct: settings.manualInclinePct,
+      );
+      if (!mounted) return;
+      setState(() {
+        _preview = list;
+        _busy = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _error = e.toString().replaceFirst('Exception: ', '');
+        _busy = false;
+      });
+    }
+  }
+
+  void _savePack() {
+    final list = _preview;
+    if (list == null || list.isEmpty) return;
+    final added = widget.parentContext.read<ProgramStore>().importMany(list);
+    Navigator.pop(context);
+    ScaffoldMessenger.of(widget.parentContext).showSnackBar(
+      SnackBar(
+        content: Text(
+          tx(
+            'Dodano paczkę: $added treningów!',
+            'Added workout pack: $added workouts!',
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final settings = widget.parentContext.watch<SettingsStore>();
+    return SafeArea(
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(
+          16,
+          0,
+          16,
+          16 + MediaQuery.viewInsetsOf(context).bottom,
+        ),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Icon(Icons.auto_awesome, color: cs.primary),
+                  const SizedBox(width: 8),
+                  Text(
+                    tx('Generator paczek AI', 'AI Workout Pack Generator'),
+                    style: Theme.of(context).textTheme.titleLarge,
+                  ),
+                ],
+              ),
+              const SizedBox(height: 4),
+              Text(
+                tx(
+                  'Limit prędkości: ${settings.speedLimit.toStringAsFixed(0)} km/h'
+                      '${settings.manualInclineEnabled ? ' · stałe nachylenie ${settings.manualInclinePct.toStringAsFixed(1)}%' : ''}',
+                  'Speed limit: ${settings.speedLimit.toStringAsFixed(0)} km/h'
+                      '${settings.manualInclineEnabled ? ' · fixed incline ${settings.manualInclinePct.toStringAsFixed(1)}%' : ''}',
+                ),
+                style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
+              ),
+              const SizedBox(height: 12),
+              if (settings.aiApiKey.trim().isEmpty || _keyCtrl.text.isEmpty) ...[
+                TextField(
+                  controller: _keyCtrl,
+                  obscureText: true,
+                  decoration: InputDecoration(
+                    labelText: tx(
+                      'Klucz API (${settings.aiProvider == 'gemini' ? 'Google AI Studio' : 'OpenAI'})',
+                      'API Key (${settings.aiProvider == 'gemini' ? 'Google AI Studio' : 'OpenAI'})',
+                    ),
+                    border: const OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 10),
+              ],
+              TextField(
+                controller: _promptCtrl,
+                maxLines: 2,
+                decoration: InputDecoration(
+                  labelText: tx('Cel paczki treningów', 'Pack goal'),
+                  hintText: tx(
+                    'np. 4 treningi na poprawę kondycji, od 25 do 40 min, z łagodnymi skosami',
+                    'e.g. 4 endurance workouts, 25–40 min, with gradual speed ramps',
+                  ),
+                  border: const OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Text(tx('Liczba treningów:', 'Workouts:')),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: SegmentedButton<int>(
+                      showSelectedIcon: false,
+                      segments: const [
+                        ButtonSegment(value: 3, label: Text('3')),
+                        ButtonSegment(value: 4, label: Text('4')),
+                        ButtonSegment(value: 6, label: Text('6')),
+                      ],
+                      selected: {_count},
+                      onSelectionChanged: (v) =>
+                          setState(() => _count = v.first),
+                    ),
+                  ),
+                ],
+              ),
+              if (_error != null) ...[
+                const SizedBox(height: 8),
+                Text(_error!, style: TextStyle(color: cs.error, fontSize: 12.5)),
+              ],
+              const SizedBox(height: 12),
+              FilledButton.icon(
+                icon: _busy
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.bolt),
+                label: Text(
+                  _busy
+                      ? tx('Generowanie…', 'Generating…')
+                      : (_preview == null
+                            ? tx('Wygeneruj paczkę', 'Generate pack')
+                            : tx('Wygeneruj ponownie', 'Regenerate')),
+                ),
+                onPressed: _busy ? null : _generate,
+              ),
+              if (_preview != null) ...[
+                const SizedBox(height: 12),
+                for (final p in _preview!)
+                  Card(
+                    child: Padding(
+                      padding: const EdgeInsets.all(10),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  p.name,
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ),
+                              Text(
+                                '${(p.totalSec / 60).round()} min · ~${p.estimatedKm.toStringAsFixed(1)} km',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: cs.onSurfaceVariant,
+                                ),
+                              ),
+                            ],
+                          ),
+                          if (p.description.isNotEmpty)
+                            Text(
+                              p.description,
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: cs.onSurfaceVariant,
+                              ),
+                            ),
+                          const SizedBox(height: 6),
+                          ProgramChart(program: p, height: 32),
+                        ],
+                      ),
+                    ),
+                  ),
+                const SizedBox(height: 8),
+                FilledButton.icon(
+                  icon: const Icon(Icons.check),
+                  label: Text(
+                    tx(
+                      'Dodaj całą paczkę (${_preview!.length})',
+                      'Add entire pack (${_preview!.length})',
+                    ),
+                  ),
+                  onPressed: _savePack,
+                ),
+              ],
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -173,6 +444,11 @@ class _ProgramDetailSheetState extends State<_ProgramDetailSheet> {
     final selPace = (sel != null && sel.speed >= 0.5)
         ? fmtPace(60 / sel.speed)
         : null;
+    final speedLabel = sel == null
+        ? ''
+        : (sel.endSpeed != null && sel.endSpeed != sel.speed)
+        ? '${sel.speed.toStringAsFixed(1)} → ${sel.endSpeed!.toStringAsFixed(1)} km/h'
+        : '${sel.speed.toStringAsFixed(1)} km/h ($selPace/km)';
 
     return SafeArea(
       child: Padding(
@@ -196,12 +472,12 @@ class _ProgramDetailSheetState extends State<_ProgramDetailSheet> {
               child: Text(
                 sel != null
                     ? tx(
-                        'Etap ${_selectedIdx! + 1}/${p.segments.length} · ${fmtDuration(sel.durationSec)} · ${sel.speed.toStringAsFixed(1)} km/h ($selPace/km)${sel.incline > 0 ? ' · ${sel.incline.toStringAsFixed(0)}%' : ''}',
-                        'Segment ${_selectedIdx! + 1}/${p.segments.length} · ${fmtDuration(sel.durationSec)} · ${sel.speed.toStringAsFixed(1)} km/h ($selPace/km)${sel.incline > 0 ? ' · ${sel.incline.toStringAsFixed(0)}%' : ''}',
+                        'Etap ${_selectedIdx! + 1}/${p.segments.length} · ${fmtDuration(sel.durationSec)} · $speedLabel${sel.incline > 0 ? ' · ${sel.incline.toStringAsFixed(0)}%' : ''}',
+                        'Segment ${_selectedIdx! + 1}/${p.segments.length} · ${fmtDuration(sel.durationSec)} · $speedLabel${sel.incline > 0 ? ' · ${sel.incline.toStringAsFixed(0)}%' : ''}',
                       )
                     : tx(
-                        'Dotknij lub przesuń po słupkach, aby sprawdzić prędkość i tempo',
-                        'Touch or slide on bars to inspect speed & pace',
+                        'Dotknij lub przesuń po wykresie, aby sprawdzić prędkość i tempo',
+                        'Touch or slide on chart to inspect speed & pace',
                       ),
                 textAlign: TextAlign.center,
                 style: TextStyle(
@@ -314,9 +590,9 @@ void _openEditor(BuildContext context, WorkoutProgram? source) {
       id: 'c_${DateTime.now().microsecondsSinceEpoch}',
       name: tx('Nowy program', 'New program'),
       segments: [
-        Segment(durationSec: 300, speed: 5.0),
+        Segment(durationSec: 300, speed: 4.0, endSpeed: 6.0),
         Segment(durationSec: 600, speed: 8.0),
-        Segment(durationSec: 300, speed: 5.0),
+        Segment(durationSec: 300, speed: 6.0, endSpeed: 3.5),
       ],
     );
   } else {
@@ -432,6 +708,17 @@ class _ProgramEditorState extends State<ProgramEditor> {
                           tx('Etap ${i + 1}', 'Segment ${i + 1}'),
                           style: const TextStyle(fontWeight: FontWeight.w700),
                         ),
+                        const SizedBox(width: 8),
+                        FilterChip(
+                          visualDensity: VisualDensity.compact,
+                          label: Text(tx('Skos', 'Ramp')),
+                          selected: p.segments[i].endSpeed != null,
+                          onSelected: (v) => setState(() {
+                            p.segments[i].endSpeed = v
+                                ? (p.segments[i].speed + 2.0).clamp(1.0, 20.0)
+                                : null;
+                          }),
+                        ),
                         const Spacer(),
                         IconButton(
                           tooltip: tx('Duplikuj', 'Duplicate'),
@@ -475,7 +762,9 @@ class _ProgramEditorState extends State<ProgramEditor> {
                         ),
                         AdjustControl(
                           compact: true,
-                          label: 'km/h',
+                          label: p.segments[i].endSpeed != null
+                              ? tx('start km/h', 'start km/h')
+                              : 'km/h',
                           value: p.segments[i].speed.toStringAsFixed(1),
                           onMinus: () => setState(
                             () => p.segments[i].speed =
@@ -486,6 +775,26 @@ class _ProgramEditorState extends State<ProgramEditor> {
                                 (p.segments[i].speed + 0.5).clamp(1.0, 20.0),
                           ),
                         ),
+                        if (p.segments[i].endSpeed != null)
+                          AdjustControl(
+                            compact: true,
+                            label: tx('koniec km/h', 'end km/h'),
+                            value: p.segments[i].endSpeed!.toStringAsFixed(1),
+                            onMinus: () => setState(
+                              () => p.segments[i].endSpeed =
+                                  (p.segments[i].endSpeed! - 0.5).clamp(
+                                    1.0,
+                                    20.0,
+                                  ),
+                            ),
+                            onPlus: () => setState(
+                              () => p.segments[i].endSpeed =
+                                  (p.segments[i].endSpeed! + 0.5).clamp(
+                                    1.0,
+                                    20.0,
+                                  ),
+                            ),
+                          ),
                         AdjustControl(
                           compact: true,
                           label: tx('nachylenie %', 'incline %'),

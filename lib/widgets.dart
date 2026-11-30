@@ -237,16 +237,38 @@ class _ProgramPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final total = p.totalSec;
-    if (total == 0) return;
-    final maxS = p.maxSpeed <= 0 ? 1 : p.maxSpeed;
+    if (total <= 0 || p.segments.isEmpty) return;
+    final maxS = p.maxSpeed <= 0 ? 1.0 : p.maxSpeed;
     final barPaint = Paint();
     final incPaint = Paint();
+
+    double hFor(double spd) => size.height * (0.15 + 0.85 * spd / maxS);
+
     var x = 0.0, t = 0;
+    var prevEndSpeed = p.segments.first.speed;
+
     for (var i = 0; i < p.segments.length; i++) {
       final s = p.segments[i];
+      if (s.durationSec <= 0) continue;
       final w = size.width * s.durationSec / total;
-      final bw = (w - 1).clamp(0.5, double.infinity);
-      final h = size.height * (0.15 + 0.85 * s.speed / maxS);
+      final endSpd = s.effectiveEndSpeed;
+
+      final hEntry = hFor(i == 0 ? s.speed : prevEndSpeed);
+      final hStart = hFor(s.speed);
+      final hEnd = hFor(endSpd);
+
+      final rampSec = i == 0
+          ? 0.0
+          : ((s.speed - prevEndSpeed).abs() / 0.6).clamp(
+              0.0,
+              s.durationSec * 0.45,
+            );
+      final rampW = w * (rampSec / s.durationSec);
+
+      final x0 = x + 0.4;
+      final x1 = x + (w - 0.8).clamp(0.5, double.infinity);
+      final xRamp = (x0 + rampW).clamp(x0, x1);
+
       final done = elapsed != null && t + s.durationSec <= elapsed!;
       final current =
           elapsed != null && elapsed! >= t && elapsed! < t + s.durationSec;
@@ -263,26 +285,36 @@ class _ProgramPainter extends CustomPainter {
             : (elapsed == null ? active.withValues(alpha: 0.75) : idle);
       }
 
-      canvas.drawRRect(
-        RRect.fromRectAndRadius(
-          Rect.fromLTWH(x + 0.5, size.height - h, bw, h),
-          const Radius.circular(2),
-        ),
-        barPaint,
-      );
+      final path = Path()
+        ..moveTo(x0, size.height)
+        ..lineTo(x0, size.height - hEntry)
+        ..lineTo(xRamp, size.height - hStart)
+        ..lineTo(x1, size.height - hEnd)
+        ..lineTo(x1, size.height)
+        ..close();
+      canvas.drawPath(path, barPaint);
+
       if (s.incline > 0) {
         const ih = 3.0;
         incPaint.color = incline.withValues(
           alpha: 0.4 + 0.6 * (s.incline / 15).clamp(0, 1),
         );
-        canvas.drawRect(
-          Rect.fromLTWH(x + 0.5, size.height - h - ih - 1, bw, ih),
-          incPaint,
-        );
+        final incPath = Path()
+          ..moveTo(x0, size.height - hEntry - 1)
+          ..lineTo(xRamp, size.height - hStart - 1)
+          ..lineTo(x1, size.height - hEnd - 1)
+          ..lineTo(x1, size.height - hEnd - ih - 1)
+          ..lineTo(xRamp, size.height - hStart - ih - 1)
+          ..lineTo(x0, size.height - hEntry - ih - 1)
+          ..close();
+        canvas.drawPath(incPath, incPaint);
       }
+
+      prevEndSpeed = endSpd;
       x += w;
       t += s.durationSec;
     }
+
     if (elapsed != null) {
       final ex = size.width * (elapsed! / total).clamp(0, 1);
       canvas.drawLine(

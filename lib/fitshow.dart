@@ -361,6 +361,20 @@ class FitShowTreadmill extends Treadmill {
       _sendTarget();
     }
 
+    final bool? hwPaused;
+    if (state == fsStateRunning) {
+      hwPaused = false;
+    } else if (state == fsStatePaused ||
+        state == fsStateEnd ||
+        state == fsStateNormal ||
+        state == fsStateStopping ||
+        state == fsStateSafety ||
+        state == fsStateError) {
+      hwPaused = true;
+    } else {
+      hwPaused = null;
+    }
+
     if (!_data.isClosed) {
       _data.add(
         TreadmillData(
@@ -369,6 +383,7 @@ class FitShowTreadmill extends Treadmill {
           heartRate: st.heartRate > 0 ? st.heartRate : null,
           elapsedS: st.elapsedS,
           steps: st.steps > 0 ? st.steps : null,
+          hardwarePaused: hwPaused,
         ),
       );
     }
@@ -418,7 +433,7 @@ class FitShowTreadmill extends Treadmill {
 
   @override
   Future<void> setSpeed(double kmh) async {
-    _targetSpeed = kmh.clamp(minSpeed, 25.0);
+    _targetSpeed = kmh.clamp(minSpeed, maxSpeed);
     if (state == fsStateRunning) {
       _sendTarget();
     } else {

@@ -13,6 +13,9 @@ class TreadmillData {
   /// Łączna liczba kroków zliczana przez bieżnię (tylko niektóre modele, np. FitShow)
   final int? steps;
 
+  /// Stan pauzy/zatrzymania zgłoszony bezpośrednio przez sprzęt (FTMS 0x2ADA / FitShow)
+  final bool? hardwarePaused;
+
   const TreadmillData({
     this.speedKmh,
     this.inclinePct,
@@ -21,6 +24,7 @@ class TreadmillData {
     this.heartRate,
     this.elapsedS,
     this.steps,
+    this.hardwarePaused,
   });
 
   TreadmillData merge(TreadmillData next) => TreadmillData(
@@ -31,6 +35,9 @@ class TreadmillData {
     heartRate: next.heartRate ?? heartRate,
     elapsedS: next.elapsedS ?? elapsedS,
     steps: next.steps ?? steps,
+    hardwarePaused: (next.speedKmh != null && next.speedKmh! >= 0.5)
+        ? false
+        : (next.hardwarePaused ?? hardwarePaused),
   );
 
   bool sameValuesAs(TreadmillData other) =>
@@ -40,24 +47,43 @@ class TreadmillData {
       kcal == other.kcal &&
       heartRate == other.heartRate &&
       elapsedS == other.elapsedS &&
-      steps == other.steps;
+      steps == other.steps &&
+      hardwarePaused == other.hardwarePaused;
 }
 
 class Segment {
   int durationSec;
-  double speed; // km/h
+  double speed; // km/h (lub prędkość startowa przy skosie)
+  double? endSpeed; // opcjonalna prędkość końcowa etapu (skos)
   double incline; // %
 
-  Segment({required this.durationSec, required this.speed, this.incline = 0});
+  Segment({
+    required this.durationSec,
+    required this.speed,
+    this.endSpeed,
+    this.incline = 0,
+  });
 
-  Segment copy() =>
-      Segment(durationSec: durationSec, speed: speed, incline: incline);
+  double get effectiveEndSpeed => endSpeed ?? speed;
 
-  Map<String, dynamic> toJson() => {'d': durationSec, 's': speed, 'i': incline};
+  Segment copy() => Segment(
+    durationSec: durationSec,
+    speed: speed,
+    endSpeed: endSpeed,
+    incline: incline,
+  );
+
+  Map<String, dynamic> toJson() => {
+    'd': durationSec,
+    's': speed,
+    if (endSpeed != null) 'es': endSpeed,
+    'i': incline,
+  };
 
   factory Segment.fromJson(Map<String, dynamic> j) => Segment(
     durationSec: (j['d'] as num).toInt(),
     speed: (j['s'] as num).toDouble(),
+    endSpeed: (j['es'] as num?)?.toDouble(),
     incline: (j['i'] as num?)?.toDouble() ?? 0,
   );
 }
@@ -78,10 +104,16 @@ class WorkoutProgram {
   });
 
   int get totalSec => segments.fold(0, (a, s) => a + s.durationSec);
-  double get maxSpeed =>
-      segments.fold(0.0, (a, s) => s.speed > a ? s.speed : a);
-  double get estimatedKm =>
-      segments.fold(0.0, (a, s) => a + s.speed * s.durationSec / 3600);
+
+  double get maxSpeed => segments.fold(0.0, (a, s) {
+    final hi = s.speed > s.effectiveEndSpeed ? s.speed : s.effectiveEndSpeed;
+    return hi > a ? hi : a;
+  });
+
+  double get estimatedKm => segments.fold(
+    0.0,
+    (a, s) => a + ((s.speed + s.effectiveEndSpeed) / 2) * s.durationSec / 3600,
+  );
 
   Map<String, dynamic> toJson() => {
     'id': id,
@@ -269,16 +301,16 @@ List<WorkoutProgram> get builtInPrograms {
       id: 'b_walk',
       name: tx('Szybki marsz', 'Brisk Walk'),
       description: tx(
-        '30 min spokojnego marszu z lekkim nachyleniem. Świetny na początek.',
+        '30 min spokojnego marszu z lekkim nachyleniem. Świetny dla początkujących.',
         '30 min easy-paced walk with a slight incline. Great for beginners.',
       ),
       builtIn: true,
       segments: [
-        Segment(durationSec: 300, speed: 4.0),
+        Segment(durationSec: 300, speed: 3.5, endSpeed: 5.0),
         Segment(durationSec: 600, speed: 5.5, incline: 2),
         Segment(durationSec: 600, speed: 6.0, incline: 3),
-        Segment(durationSec: 300, speed: 5.5, incline: 1),
-        Segment(durationSec: 300, speed: 4.0),
+        Segment(durationSec: 300, speed: 5.5, endSpeed: 4.5, incline: 1),
+        Segment(durationSec: 300, speed: 4.0, endSpeed: 3.0),
       ],
     ),
     WorkoutProgram(
@@ -290,9 +322,9 @@ List<WorkoutProgram> get builtInPrograms {
       ),
       builtIn: true,
       segments: [
-        Segment(durationSec: 180, speed: 5.0),
+        Segment(durationSec: 180, speed: 4.0, endSpeed: 5.5),
         ..._intervals(8, 30, 12.0, 90, 5.5),
-        Segment(durationSec: 120, speed: 4.5),
+        Segment(durationSec: 120, speed: 5.0, endSpeed: 3.5),
       ],
     ),
     WorkoutProgram(
@@ -304,14 +336,14 @@ List<WorkoutProgram> get builtInPrograms {
       ),
       builtIn: true,
       segments: [
-        Segment(durationSec: 180, speed: 5.0),
+        Segment(durationSec: 180, speed: 4.5, endSpeed: 5.5),
         Segment(durationSec: 180, speed: 5.5, incline: 3),
         Segment(durationSec: 180, speed: 5.5, incline: 5),
         Segment(durationSec: 180, speed: 5.5, incline: 7),
         Segment(durationSec: 180, speed: 5.0, incline: 9),
         Segment(durationSec: 180, speed: 5.0, incline: 11),
         Segment(durationSec: 180, speed: 5.5, incline: 6),
-        Segment(durationSec: 240, speed: 4.5),
+        Segment(durationSec: 240, speed: 5.0, endSpeed: 3.5),
       ],
     ),
     WorkoutProgram(
@@ -323,9 +355,9 @@ List<WorkoutProgram> get builtInPrograms {
       ),
       builtIn: true,
       segments: [
-        Segment(durationSec: 120, speed: 4.0, incline: 4),
+        Segment(durationSec: 120, speed: 3.5, endSpeed: 4.5, incline: 4),
         Segment(durationSec: 1800, speed: 4.8, incline: 12),
-        Segment(durationSec: 120, speed: 4.0, incline: 2),
+        Segment(durationSec: 120, speed: 4.5, endSpeed: 3.5, incline: 2),
       ],
     ),
     WorkoutProgram(
@@ -337,24 +369,25 @@ List<WorkoutProgram> get builtInPrograms {
       ),
       builtIn: true,
       segments: [
-        Segment(durationSec: 300, speed: 5.0),
+        Segment(durationSec: 300, speed: 4.0, endSpeed: 5.5),
         ..._intervals(8, 60, 8.0, 90, 5.5),
-        Segment(durationSec: 300, speed: 4.5),
+        Segment(durationSec: 300, speed: 5.0, endSpeed: 3.5),
       ],
     ),
     WorkoutProgram(
       id: 'b_pyramid',
       name: tx('Bieg piramidowy', 'Pyramid Run'),
       description: tx(
-        'Prędkość 7 → 11 → 7 km/h, po 2 min na każdy poziom.',
-        'Speed 7 → 11 → 7 km/h, 2 min per step.',
+        'Narastająco 6 → 11 → 6 km/h, łagodny progres i zejście.',
+        'Progressive 6 → 11 → 6 km/h climb and cool-down.',
       ),
       builtIn: true,
       segments: [
-        Segment(durationSec: 180, speed: 5.0),
-        for (final s in [7.0, 8.0, 9.0, 10.0, 11.0, 10.0, 9.0, 8.0, 7.0])
-          Segment(durationSec: 120, speed: s),
-        Segment(durationSec: 180, speed: 5.0),
+        Segment(durationSec: 180, speed: 4.5, endSpeed: 6.0),
+        Segment(durationSec: 600, speed: 6.0, endSpeed: 11.0),
+        Segment(durationSec: 180, speed: 11.0),
+        Segment(durationSec: 600, speed: 11.0, endSpeed: 6.0),
+        Segment(durationSec: 180, speed: 5.5, endSpeed: 3.5),
       ],
     ),
     WorkoutProgram(
@@ -366,11 +399,11 @@ List<WorkoutProgram> get builtInPrograms {
       ),
       builtIn: true,
       segments: [
-        Segment(durationSec: 300, speed: 5.0),
+        Segment(durationSec: 300, speed: 4.0, endSpeed: 6.0),
         Segment(durationSec: 600, speed: 6.5, incline: 2),
         Segment(durationSec: 600, speed: 7.0, incline: 3),
         Segment(durationSec: 600, speed: 6.5, incline: 4),
-        Segment(durationSec: 300, speed: 5.0),
+        Segment(durationSec: 300, speed: 6.0, endSpeed: 4.0),
       ],
     ),
   ];

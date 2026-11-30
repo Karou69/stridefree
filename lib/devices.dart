@@ -14,6 +14,7 @@ const kBleLicense = License.nonprofit;
 final ftmsService = Guid('1826');
 final treadmillDataChar = Guid('2ACD');
 final controlPointChar = Guid('2AD9');
+final machineStatusChar = Guid('2ADA');
 final speedRangeChar = Guid('2AD4');
 final inclineRangeChar = Guid('2AD5');
 final hrService = Guid('180D');
@@ -219,6 +220,28 @@ class FtmsTreadmill extends Treadmill {
       await dataC.setNotifyValue(true);
     }
 
+    final statusC = find(machineStatusChar);
+    if (statusC != null) {
+      _subs.add(
+        statusC.onValueReceived.listen((v) {
+          if (_data.isClosed || v.isEmpty) return;
+          final op = v[0];
+          if (op == 0x02 || op == 0x03) {
+            // 0x02 = Stopped or Paused by User, 0x03 = Safety Key
+            _merged = _merged.merge(const TreadmillData(hardwarePaused: true));
+            _data.add(_merged);
+          } else if (op == 0x04) {
+            // 0x04 = Started or Resumed by User
+            _merged = _merged.merge(const TreadmillData(hardwarePaused: false));
+            _data.add(_merged);
+          }
+        }),
+      );
+      try {
+        await statusC.setNotifyValue(true);
+      } catch (_) {}
+    }
+
     final sr = find(speedRangeChar);
     if (sr != null) {
       try {
@@ -334,7 +357,7 @@ class FtmsTreadmill extends Treadmill {
 
   @override
   Future<void> setSpeed(double kmh) {
-    final v = (kmh.clamp(minSpeed, 25.0) * 100).round();
+    final v = (kmh.clamp(minSpeed, maxSpeed) * 100).round();
     return _write([0x02, v & 0xFF, (v >> 8) & 0xFF]);
   }
 
@@ -408,6 +431,7 @@ class SimulatedTreadmill extends Treadmill {
         inclinePct: _incline,
         totalDistanceM: _dist.round(),
         heartRate: hr,
+        hardwarePaused: !_running && _speed < 0.2,
       ),
     );
   }
@@ -429,7 +453,7 @@ class SimulatedTreadmill extends Treadmill {
 
   @override
   Future<void> setSpeed(double kmh) async =>
-      _target = kmh.clamp(minSpeed, 25.0);
+      _target = kmh.clamp(minSpeed, maxSpeed);
   @override
   Future<void> setIncline(double pct) async =>
       _targetIncline = pct.clamp(minIncline, maxIncline);
