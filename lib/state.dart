@@ -1077,25 +1077,22 @@ class WorkoutController extends ChangeNotifier {
     }
 
     if (state == RunState.paused && !pausedByDisconnect) {
-      final spd = d.speedKmh ?? 0;
-      if (spd < 0.3) _sawBeltStoppedSincePause = true;
+      final spd = d.speedKmh;
+      if (spd != null && spd < 0.25) _sawBeltStoppedSincePause = true;
 
       final pausedMs = _pausedAt == null
           ? 9999
           : now.difference(_pausedAt!).inMilliseconds;
-      final hwResumed =
-          d.hardwarePaused == false &&
-          d.safetyStop != true &&
-          pausedMs >= 1000;
       final beltStarted =
           _sawBeltStoppedSincePause &&
           pausedMs >= 1500 &&
+          spd != null &&
           spd >= 0.4 &&
           d.safetyStop != true &&
           d.hardwarePaused != true;
 
-      if (hwResumed || beltStarted) {
-        _resumeFromHardware(d.speedKmh);
+      if (beltStarted) {
+        _resumeFromHardware(spd);
       }
     }
 
@@ -1148,7 +1145,7 @@ class WorkoutController extends ChangeNotifier {
     pausedByHardware = true;
     pausedBySafetyKey = safety;
     _pausedAt = DateTime.now();
-    _sawBeltStoppedSincePause = speed < 0.3;
+    _sawBeltStoppedSincePause = speed < 0.25;
     _zeroSpeedSec = 0;
     _lastDeviceDist = null;
     _lastDeviceSteps = null;
@@ -1663,7 +1660,7 @@ class WorkoutController extends ChangeNotifier {
       pausedByHardware = false;
       pausedBySafetyKey = false;
       _pausedAt = DateTime.now();
-      _sawBeltStoppedSincePause = speed < 0.3;
+      _sawBeltStoppedSincePause = speed < 0.25;
       _zeroSpeedSec = 0;
       _lastDeviceDist = null;
       _lastDeviceSteps = null;

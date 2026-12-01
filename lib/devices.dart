@@ -276,8 +276,7 @@ class FtmsTreadmill extends Treadmill {
           if (_data.isClosed) return;
           var parsed = parseTreadmillData(v);
           final spd = parsed.speedKmh;
-          if (spd != null && spd >= 0.4) {
-            _paused = false;
+          if (spd != null && spd >= 0.4 && !_paused) {
             _wasPaused = false;
             _recoveringStart = false;
             if (_merged.hardwarePaused == true || _merged.safetyStop == true) {
@@ -454,7 +453,6 @@ class FtmsTreadmill extends Treadmill {
       const TreadmillData(hardwarePaused: false, safetyStop: false),
     );
     if (needReset) {
-      // Czysty restart ze stanu PAU / po kluczu bezpieczeństwa, bez przerywania odliczania 3-2-1
       await _resetAndStart();
       _startedOnce = true;
       return;
@@ -469,6 +467,7 @@ class FtmsTreadmill extends Treadmill {
     _paused = true;
     _wasPaused = true;
     _recoveringStart = false;
+    _merged = _merged.merge(const TreadmillData(hardwarePaused: true));
     return _write([0x08, 0x02]);
   }
 
@@ -478,6 +477,7 @@ class FtmsTreadmill extends Treadmill {
     _wasPaused = false;
     _startedOnce = false;
     _recoveringStart = false;
+    _merged = _merged.merge(const TreadmillData(hardwarePaused: true));
     return _write([0x08, 0x01]);
   }
 
