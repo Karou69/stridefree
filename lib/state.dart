@@ -1,4 +1,4 @@
-// Stan aplikacji: ustawienia, programy, historia, chmura, urządzenia (z przyjazną obsługą błędu BLE 133), ranking i trening.
+// Stan aplikacji: ustawienia (z sekretami w kopii .json), programy, historia, chmura, urządzenia, ranking i trening.
 import 'dart:async';
 import 'dart:convert';
 import 'dart:isolate';
@@ -26,17 +26,6 @@ String _encodeHistoryJson(List<WorkoutSession> list) =>
 
 Future<String> _encodeHistoryInIsolate(List<WorkoutSession> snapshot) =>
     Isolate.run(() => _encodeHistoryJson(snapshot));
-
-String _formatBleErr(Object e) {
-  final msg = e.toString();
-  if (msg.contains('133') || msg.contains('GATT') || msg.contains('connection')) {
-    return tx(
-      'Bieżnia odrzuciła połączenie (urządzenie uśpione lub wyłączone).',
-      'Treadmill refused connection (device asleep or turned off).',
-    );
-  }
-  return msg.replaceFirst('Exception: ', '').replaceAll('FlutterBluePlusException | ', '');
-}
 
 // ---------------------------------------------------------------------------
 class SettingsStore extends ChangeNotifier {
@@ -862,6 +851,8 @@ class WorkoutController extends ChangeNotifier {
   DateTime? _lastTick;
   int _nextSampleAt = 5;
   int _lastSavedAt = 0;
+
+  WorkoutSession? lastFinished;
 
   double get speed => dev.last.speedKmh ?? 0;
   double get incline =>
