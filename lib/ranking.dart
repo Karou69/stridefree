@@ -1,4 +1,4 @@
-// Ranking biegowy i wyścig na żywo w stylu FitShow (rywalizacja na żywo, duchy PR, liga i rekordy).
+// Ranking biegowy i wyścig na żywo w stylu FitShow (rywalizacja na żywo, duchy PR, liga, rekordy i zwijany pasek).
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -164,7 +164,6 @@ class LiveRaceEngine {
     _user = user;
     runners.add(user);
 
-    // 1. Duchy z własnej historii
     final validHist = history
         .where((s) => s.durationSec >= 120 && s.avgSpeed >= 2.0)
         .toList();
@@ -215,7 +214,6 @@ class LiveRaceEngine {
       );
     }
 
-    // 2. Wirtualni rywale w stylu FitShow
     if (difficulty != RaceDifficulty.ghostsOnly) {
       final double minSpd, maxSpd;
       if (difficulty == RaceDifficulty.auto) {
@@ -510,7 +508,6 @@ LeagueInfo computeLeagueInfo(
         ),
       };
 
-  // Deterministyczni rywale na ten tydzień, skalowani progresywnie od poniedziałku do niedzieli
   final weekSeed = monday.year * 100 + monday.month * 31 + monday.day;
   final rnd = math.Random(weekSeed);
   final names = List.of(LiveRaceEngine._virtualPool)..shuffle(rnd);
@@ -577,9 +574,17 @@ LeagueInfo computeLeagueInfo(
 
 class LiveRankingBar extends StatelessWidget {
   final LiveRaceEngine race;
+  final bool minimized;
   final VoidCallback onTap;
+  final VoidCallback? onToggleMinimize;
 
-  const LiveRankingBar({super.key, required this.race, required this.onTap});
+  const LiveRankingBar({
+    super.key,
+    required this.race,
+    this.minimized = false,
+    required this.onTap,
+    this.onToggleMinimize,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -597,11 +602,58 @@ class LiveRankingBar extends StatelessWidget {
         ? (user.distanceM - behind.distanceM).round()
         : null;
 
+    if (minimized) {
+      return Align(
+        alignment: Alignment.center,
+        child: InkWell(
+          onTap: onToggleMinimize ?? onTap,
+          borderRadius: BorderRadius.circular(20),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+            decoration: BoxDecoration(
+              color: cs.surfaceContainerLow,
+              borderRadius: BorderRadius.circular(20),
+              border: Border.all(color: cs.primary.withValues(alpha: 0.35)),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.emoji_events, size: 13, color: cs.primary),
+                const SizedBox(width: 4),
+                Text(
+                  '#${race.userPlace}/${race.totalRunners}',
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w800,
+                    color: cs.onSurface,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+                if (delta != 0) ...[
+                  const SizedBox(width: 4),
+                  Text(
+                    delta > 0 ? '▲+$delta' : '▼$delta',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w800,
+                      color: delta > 0 ? Colors.greenAccent : cs.error,
+                    ),
+                  ),
+                ],
+                const SizedBox(width: 4),
+                Icon(Icons.unfold_more, size: 14, color: cs.primary),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
     return InkWell(
       onTap: onTap,
       borderRadius: BorderRadius.circular(14),
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
         decoration: BoxDecoration(
           color: cs.surfaceContainerLow,
           borderRadius: BorderRadius.circular(14),
@@ -666,6 +718,19 @@ class LiveRankingBar extends StatelessWidget {
                 ),
               ),
             ),
+            if (onToggleMinimize != null)
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                tooltip: tx('Zmniejsz', 'Minimize'),
+                icon: Icon(
+                  Icons.unfold_less,
+                  size: 18,
+                  color: cs.onSurfaceVariant,
+                ),
+                onPressed: onToggleMinimize,
+              ),
             Icon(Icons.chevron_right, size: 18, color: cs.primary),
           ],
         ),
@@ -694,7 +759,6 @@ class LiveRankingDetail extends StatelessWidget {
     final leaderDist = list.first.distanceM;
     final spanM = (leaderDist - list.last.distanceM).clamp(20.0, 50000.0);
 
-    // Wyświetlamy #1 oraz okno wokół użytkownika (łącznie maks. 7 wierszy)
     final shownIndices = <int>{0};
     for (var i = userIdx - 2; i <= userIdx + 2; i++) {
       if (i >= 0 && i < list.length) shownIndices.add(i);
@@ -725,7 +789,6 @@ class LiveRankingDetail extends StatelessWidget {
           ],
         ),
         const SizedBox(height: 8),
-        // Mini wizualizacja toru wyścigu (kropki rywali)
         SizedBox(
           height: 22,
           child: LayoutBuilder(

@@ -1145,7 +1145,7 @@ class WorkoutController extends ChangeNotifier {
     pausedByHardware = true;
     pausedBySafetyKey = safety;
     _pausedAt = DateTime.now();
-    _sawBeltStoppedSincePause = speed < 0.25;
+    _sawBeltStoppedSincePause = speed < 0.25 || safety;
     _zeroSpeedSec = 0;
     _lastDeviceDist = null;
     _lastDeviceSteps = null;
@@ -1221,7 +1221,21 @@ class WorkoutController extends ChangeNotifier {
       dt = 0;
     }
 
-    final v = speed;
+    final staleDataSec = _lastDataAt == null
+        ? 0.0
+        : now.difference(_lastDataAt!).inMilliseconds / 1000;
+
+    // Gdy bieżnia po wyjęciu klucza (-----) całkowicie przestaje wysyłać dane BLE przy aktywnym zegarze
+    if (!_waitingResumeRamp &&
+        elapsed >= 6 &&
+        targetSpeed >= 1.0 &&
+        dt <= 2.5 &&
+        staleDataSec >= 4.0) {
+      _pauseFromHardware(safety: true);
+      return;
+    }
+
+    final v = (staleDataSec >= 3.0 && dt <= 2.5) ? 0.0 : speed;
 
     if (!_waitingResumeRamp && elapsed >= 6 && targetSpeed >= 1.0) {
       if (v < 0.25) {
@@ -1543,7 +1557,7 @@ class WorkoutController extends ChangeNotifier {
 
   void _stepSpeed(double dt) {
     final t = dev.treadmill;
-    if (t == null || targetSpeed <= 0) return;
+    if (t == null || targetSpeed <= 0 || state != RunState.running) return;
     final (minS, maxS) = _speedBounds(t);
     final goalSpd = targetSpeed.clamp(minS, maxS);
 
@@ -1611,6 +1625,7 @@ class WorkoutController extends ChangeNotifier {
   }
 
   Future<void> setSpeed(double kmh, {bool fromAutoCtrl = false}) async {
+    if (state == RunState.idle) return;
     final t = dev.treadmill;
     final (minS, maxS) = _speedBounds(t);
     targetSpeed = double.parse(kmh.clamp(minS, maxS).toStringAsFixed(1));
@@ -1637,6 +1652,7 @@ class WorkoutController extends ChangeNotifier {
       setSpeed(targetSpeed + dir * settings.speedStep);
 
   Future<void> setIncline(double pct) async {
+    if (state == RunState.idle) return;
     final t = dev.treadmill;
     if (settings.manualInclineEnabled || t == null || !t.supportsIncline) return;
     final minI = t.minIncline;
@@ -1688,7 +1704,7 @@ class WorkoutController extends ChangeNotifier {
       _resumeClock();
       state = RunState.running;
       _waitingResumeRamp = true;
-      _resumeWaitUntil = DateTime.now().add(const Duration(milliseconds: 5500));
+      _resumeWaitUntil = DateTime.now().add(const Duration(milliseconds: 7000));
       _commandedSpeed = t.minSpeed;
       _lastSentSpeed = -1;
       await t.start();
@@ -1746,13 +1762,43 @@ class WorkoutController extends ChangeNotifier {
     _dataSub?.cancel();
     _dataSub = null;
     dev.keepAlive = false;
-    dev.treadmill?.stop();
+
+    // Natychmiastowe odcięcie rampy prędkości i priorytetowy STOP bieżni
+    final t = dev.treadmill;
+    final wasAi = isAiSupervised;
+    final snap = elapsed >= 20 ? _snapshot(copyLists: true) : null;
+
+    state = RunState.idle;
+    targetSpeed = 0;
+    targetIncline = 0;
+    _commandedSpeed = 0;
+    _lastSentSpeed = -1;
+    _waitingResumeRamp = false;
+    _resumeWaitUntil = null;
+    pausedByDisconnect = false;
+    pausedByHardware = false;
+    pausedBySafetyKey = false;
+    _pausedAt = null;
+    _sawBeltStoppedSincePause = false;
+    _zeroSpeedSec = 0;
+    _aiCheckInFlight = false;
+    aiCoachBusy = false;
+
+    if (t != null) {
+      unawaited(t.stop());
+      Future.delayed(const Duration(milliseconds: 650), () {
+        if (state == RunState.idle &&
+            dev.treadmill == t &&
+            (dev.last.speedKmh ?? 0) >= 0.3) {
+          unawaited(t.stop());
+        }
+      });
+    }
     WakelockPlus.disable().catchError((_) {});
     WorkoutBackground.stop();
-    WorkoutSession? s;
-    if (elapsed >= 20) {
-      s = _snapshot(copyLists: true);
-      history.add(s);
+
+    if (snap != null) {
+      history.add(snap.copyWith(aiCoached: wasAi));
       if (settings.ghAutoSync &&
           settings.ghRepo.trim().isNotEmpty &&
           settings.ghToken.trim().isNotEmpty &&
@@ -1771,25 +1817,10 @@ class WorkoutController extends ChangeNotifier {
       }
     }
     _clearAutosave();
-    lastFinished = s;
-    state = RunState.idle;
-    targetSpeed = 0;
-    targetIncline = 0;
-    _commandedSpeed = 0;
-    _lastSentSpeed = -1;
-    _waitingResumeRamp = false;
-    _resumeWaitUntil = null;
-    pausedByDisconnect = false;
-    pausedByHardware = false;
-    pausedBySafetyKey = false;
-    _pausedAt = null;
-    _sawBeltStoppedSincePause = false;
-    _zeroSpeedSec = 0;
-    _aiCheckInFlight = false;
-    aiCoachBusy = false;
+    lastFinished = snap;
     race.reset();
     notifyListeners();
-    return s;
+    return snap;
   }
 
   WorkoutSession? lastFinished;

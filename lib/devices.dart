@@ -1,4 +1,4 @@
-// Warstwa urządzeń Bluetooth: bieżnia FTMS, czujnik tętna (kontakt, RR, bateria, rozłączanie) oraz demo.
+// Warstwa urządzeń Bluetooth: bieżnia FTMS (priorytetowy Stop, czysty restart z PAU), czujnik tętna oraz demo.
 import 'dart:async';
 import 'dart:math';
 
@@ -90,7 +90,7 @@ TreadmillData parseTreadmillData(List<int> bytes) {
   try {
     if (!f(0) && r.has(2)) {
       final rawSpd = r.u16();
-      if (rawSpd != 0xFFFF) speed = rawSpd / 100.0;
+      if (rawSpd != 0xFFFF && rawSpd <= 3500) speed = rawSpd / 100.0;
     }
     if (f(1) && r.has(2)) r.u16();
     if (f(2) && r.has(3)) {
@@ -233,6 +233,7 @@ class FtmsTreadmill extends Treadmill {
   bool _wasPaused = false;
   bool _startedOnce = false;
   bool _recoveringStart = false;
+  bool _stopping = false;
   bool _disposed = false;
 
   FtmsTreadmill._(this.device);
@@ -276,7 +277,7 @@ class FtmsTreadmill extends Treadmill {
           if (_data.isClosed) return;
           var parsed = parseTreadmillData(v);
           final spd = parsed.speedKmh;
-          if (spd != null && spd >= 0.4 && !_paused) {
+          if (spd != null && spd >= 0.4 && !_paused && !_stopping) {
             _wasPaused = false;
             _recoveringStart = false;
             if (_merged.hardwarePaused == true || _merged.safetyStop == true) {
@@ -376,15 +377,20 @@ class FtmsTreadmill extends Treadmill {
   }
 
   Future<void> _resetAndStart() async {
-    if (_disposed || _recoveringStart || _paused) return;
+    if (_disposed || _recoveringStart || _paused || _stopping) return;
     _recoveringStart = true;
     await _write([0x08, 0x01]);
-    await Future.delayed(const Duration(milliseconds: 700));
-    if (_disposed || _paused) {
+    await Future.delayed(const Duration(milliseconds: 1100));
+    if (_disposed || _paused || _stopping) {
       _recoveringStart = false;
       return;
     }
     await _write([0x00]);
+    await Future.delayed(const Duration(milliseconds: 150));
+    if (_disposed || _paused || _stopping) {
+      _recoveringStart = false;
+      return;
+    }
     await _write([0x07]);
     _recoveringStart = false;
   }
@@ -407,7 +413,7 @@ class FtmsTreadmill extends Treadmill {
       unawaited(_write([0x08, 0x01]));
       return;
     }
-    if (op == 0x07 && !_paused && res != 0x05 && !_recoveringStart) {
+    if (op == 0x07 && !_paused && !_stopping && res != 0x05 && !_recoveringStart) {
       unawaited(_resetAndStart());
       return;
     }
@@ -433,6 +439,12 @@ class FtmsTreadmill extends Treadmill {
     }
     _writeLock = _writeLock.then((_) async {
       if (_disposed) return;
+      // Override: podczas stopu pomijamy zaległe komendy zmiany prędkości/nachylenia
+      if (_stopping &&
+          bytes.isNotEmpty &&
+          (bytes[0] == 0x02 || bytes[0] == 0x03)) {
+        return;
+      }
       try {
         await cp
             .write(bytes, withoutResponse: _cpWithoutResponse)
@@ -446,6 +458,7 @@ class FtmsTreadmill extends Treadmill {
 
   @override
   Future<void> start() async {
+    _stopping = false;
     _paused = false;
     final needReset = _wasPaused;
     _wasPaused = false;
@@ -459,11 +472,14 @@ class FtmsTreadmill extends Treadmill {
     }
     _startedOnce = true;
     await _write([0x00]);
+    await Future.delayed(const Duration(milliseconds: 120));
+    if (_disposed || _paused || _stopping) return;
     await _write([0x07]);
   }
 
   @override
   Future<void> pause() {
+    _stopping = false;
     _paused = true;
     _wasPaused = true;
     _recoveringStart = false;
@@ -472,24 +488,32 @@ class FtmsTreadmill extends Treadmill {
   }
 
   @override
-  Future<void> stop() {
+  Future<void> stop() async {
+    _stopping = true;
     _paused = false;
     _wasPaused = false;
     _startedOnce = false;
     _recoveringStart = false;
     _merged = _merged.merge(const TreadmillData(hardwarePaused: true));
-    return _write([0x08, 0x01]);
+    await _write([0x00]);
+    await _write([0x08, 0x01]);
+    Future.delayed(const Duration(milliseconds: 500), () {
+      if (!_disposed && _stopping && (_merged.speedKmh ?? 0) >= 0.3) {
+        unawaited(_write([0x08, 0x01]));
+      }
+    });
   }
 
   @override
   Future<void> setSpeed(double kmh) {
+    if (_stopping || _paused) return Future.value();
     final v = (kmh.clamp(minSpeed, maxSpeed) * 100).round();
     return _write([0x02, v & 0xFF, (v >> 8) & 0xFF]);
   }
 
   @override
   Future<void> setIncline(double pct) {
-    if (!supportsIncline) return Future.value();
+    if (!supportsIncline || _stopping || _paused) return Future.value();
     var v = (pct.clamp(minIncline, maxIncline) * 10).round();
     if (v < 0) v += 0x10000;
     return _write([0x03, v & 0xFF, (v >> 8) & 0xFF]);

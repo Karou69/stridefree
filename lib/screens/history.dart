@@ -1,4 +1,4 @@
-// Historia, statystyki, rekordy i podsumowanie po treningu (z wykresem Prędkość vs Tętno, rankingiem i analizą AI).
+// Historia, statystyki, porady trenera AI dla okresów (30 dni / rok / wybrany okres), ranking i szczegóły sesji.
 import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
@@ -50,6 +50,11 @@ class _HistoryScreenState extends State<HistoryScreen> {
   PeriodStats? _cachedSt;
   PeriodStats? _cachedPrev;
 
+  bool _aiBusy = false;
+  String? _aiError;
+  String _aiAdvice = prefs.getString('aiPeriodText') ?? '';
+  String _aiAdviceLabel = prefs.getString('aiPeriodLabel') ?? '';
+
   void _ensureStats(List<WorkoutSession> sessions, int revision) {
     if (_cachedSt != null &&
         _lastPeriod == period &&
@@ -68,9 +73,117 @@ class _HistoryScreenState extends State<HistoryScreen> {
         : computePeriod(sessions, period, offset - 1);
   }
 
+  Future<void> _analyzePeriod({
+    required bool last30Days,
+    required PeriodStats st,
+    required String? deltaText,
+  }) async {
+    final settings = context.read<SettingsStore>();
+    final h = context.read<HistoryStore>();
+    setState(() {
+      _aiBusy = true;
+      _aiError = null;
+    });
+
+    try {
+      final ctx = buildCompactAiContext(
+        h.sessions,
+        weightKg: settings.weightKg,
+        heightCm: settings.heightCm,
+        age: settings.age,
+        speedLimit: settings.speedLimit,
+        manualInclineEnabled: settings.manualInclineEnabled,
+        manualInclinePct: settings.manualInclinePct,
+        streakDays: h.streakDays,
+      );
+
+      late final String label;
+      late final int count;
+      late final double km;
+      late final int sec;
+      late final double kcal;
+      late final int activeDays;
+      late final double? avgPace;
+      late final double? bestKm;
+      late final String? trend;
+
+      if (last30Days) {
+        final d30 = DateTime.now().subtract(const Duration(days: 30));
+        final list = h.sessions.where((s) => !s.start.isBefore(d30)).toList();
+        var sKm = 0.0, sKcal = 0.0;
+        var sSec = 0;
+        double? topKm;
+        final days = <int>{};
+        for (final item in list) {
+          sKm += item.distanceKm;
+          sKcal += item.kcal;
+          sSec += item.durationSec;
+          if (topKm == null || item.distanceKm > topKm) topKm = item.distanceKm;
+          days.add(
+            (item.start.year << 9) | (item.start.month << 5) | item.start.day,
+          );
+        }
+        label = tx('Ostatnie 30 dni', 'Last 30 days');
+        count = list.length;
+        km = sKm;
+        sec = sSec;
+        kcal = sKcal;
+        activeDays = days.length;
+        avgPace = sKm >= 0.01 ? (sSec / 60.0) / sKm : null;
+        bestKm = topKm;
+        trend = null;
+      } else {
+        label = st.title;
+        count = st.count;
+        km = st.km();
+        sec = st.sec();
+        kcal = st.kcal();
+        activeDays = st.activeDays;
+        avgPace = st.avgPace;
+        bestKm = st.best?.distanceKm;
+        trend = deltaText;
+      }
+
+      final advice = await analyzePeriodWithAi(
+        provider: settings.aiProvider,
+        apiKey: settings.aiApiKey,
+        model: settings.aiModel,
+        baseUrl: settings.aiBaseUrl,
+        periodLabel: label,
+        workoutsCount: count,
+        totalKm: km,
+        totalSec: sec,
+        totalKcal: kcal,
+        activeDays: activeDays,
+        avgPaceMinPerKm: avgPace,
+        bestRunKm: bestKm,
+        deltaText: trend,
+        compactHistoryContext: ctx,
+      );
+
+      if (!mounted) return;
+      prefs.setString('aiPeriodText', advice);
+      prefs.setString('aiPeriodLabel', label);
+      setState(() {
+        _aiAdvice = advice;
+        _aiAdviceLabel = label;
+        _aiBusy = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _aiError = e.toString().replaceFirst('Exception: ', '');
+        _aiBusy = false;
+      });
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final h = context.watch<HistoryStore>();
+    final rankingEnabled = context.select<SettingsStore, bool>(
+      (s) => s.rankingEnabled,
+    );
     final runnerName = context.select<SettingsStore, String>(
       (s) => s.runnerName,
     );
@@ -82,7 +195,9 @@ class _HistoryScreenState extends State<HistoryScreen> {
         period != Period.all &&
         h.sessions.any((s) => s.start.isBefore(st.start));
     final best = h.longestRun;
-    final league = computeLeagueInfo(h.sessions, userName: runnerName);
+    final league = rankingEnabled
+        ? computeLeagueInfo(h.sessions, userName: runnerName)
+        : null;
 
     final ongoing = offset == 0 && period != Period.all;
     final span = DateTime.now().difference(st.start);
@@ -107,6 +222,12 @@ class _HistoryScreenState extends State<HistoryScreen> {
       Period.all => '',
     };
 
+    String? deltaStr;
+    if (prev != null && before > 0) {
+      final pct = ((st.total(metric) - before) / before * 100).round();
+      deltaStr = '${pct >= 0 ? '+' : ''}$pct%';
+    }
+
     Widget delta(double now) {
       if (prev == null || before <= 0) return const SizedBox();
       final pct = ((now - before) / before * 100).round();
@@ -124,19 +245,20 @@ class _HistoryScreenState extends State<HistoryScreen> {
       appBar: AppBar(
         title: Text(tx('Historia i statystyki', 'History & Statistics')),
         actions: [
-          TextButton.icon(
-            icon: const Icon(Icons.emoji_events_outlined),
-            label: Text(tx('Liga', 'League')),
-            onPressed: () => Navigator.push(
-              context,
-              MaterialPageRoute(
-                builder: (_) => LeaderboardScreen(
-                  sessions: h.sessions,
-                  userName: runnerName,
+          if (rankingEnabled)
+            TextButton.icon(
+              icon: const Icon(Icons.emoji_events_outlined),
+              label: Text(tx('Liga', 'League')),
+              onPressed: () => Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => LeaderboardScreen(
+                    sessions: h.sessions,
+                    userName: runnerName,
+                  ),
                 ),
               ),
             ),
-          ),
         ],
       ),
       body: CustomScrollView(
@@ -343,35 +465,141 @@ class _HistoryScreenState extends State<HistoryScreen> {
                     ),
                   ),
                   const SizedBox(height: 8),
+                  // Karta porady trenera AI dla całego okresu / 30 dni / roku
                   Card(
-                    clipBehavior: Clip.antiAlias,
-                    child: ListTile(
-                      leading: Text(
-                        league.tierBadge,
-                        style: const TextStyle(fontSize: 26),
+                    child: Padding(
+                      padding: const EdgeInsets.all(14),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Row(
+                            children: [
+                              Icon(
+                                Icons.auto_awesome,
+                                size: 18,
+                                color: cs.primary,
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  _aiAdviceLabel.isNotEmpty
+                                      ? tx(
+                                          'Porada AI · $_aiAdviceLabel',
+                                          'AI Coach · $_aiAdviceLabel',
+                                        )
+                                      : tx(
+                                          'Porada trenera AI (okres)',
+                                          'AI Period Coach',
+                                        ),
+                                  style: Theme.of(
+                                    context,
+                                  ).textTheme.titleMedium,
+                                ),
+                              ),
+                              if (_aiBusy)
+                                const SizedBox(
+                                  width: 16,
+                                  height: 16,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
+                                ),
+                            ],
+                          ),
+                          const SizedBox(height: 6),
+                          if (_aiAdvice.isNotEmpty) ...[
+                            FormattedAiText(_aiAdvice),
+                            const SizedBox(height: 10),
+                          ] else ...[
+                            Text(
+                              tx(
+                                'Uproszczona analiza postępów, obciążenia i plan na kolejny tydzień na podstawie ostatnich 30 dni, roku lub wybranego okresu (~180 tokenów).',
+                                'Concise progress & load review plus next steps for the last 30 days, year, or selected period (~180 tokens).',
+                              ),
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                color: cs.onSurfaceVariant,
+                              ),
+                            ),
+                            const SizedBox(height: 10),
+                          ],
+                          if (_aiError != null) ...[
+                            Text(
+                              _aiError!,
+                              style: TextStyle(fontSize: 12, color: cs.error),
+                            ),
+                            const SizedBox(height: 8),
+                          ],
+                          Row(
+                            children: [
+                              Expanded(
+                                child: FilledButton.tonalIcon(
+                                  icon: const Icon(Icons.insights, size: 18),
+                                  label: Text(
+                                    tx(
+                                      'Analizuj: ${st.title}',
+                                      'Analyze: ${st.title}',
+                                    ),
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                  onPressed: _aiBusy || h.sessions.isEmpty
+                                      ? null
+                                      : () => _analyzePeriod(
+                                          last30Days: false,
+                                          st: st,
+                                          deltaText: deltaStr,
+                                        ),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              OutlinedButton(
+                                onPressed: _aiBusy || h.sessions.isEmpty
+                                    ? null
+                                    : () => _analyzePeriod(
+                                        last30Days: true,
+                                        st: st,
+                                        deltaText: null,
+                                      ),
+                                child: Text(tx('30 dni', '30 days')),
+                              ),
+                            ],
+                          ),
+                        ],
                       ),
-                      title: Text(
-                        '${league.tierName} · #${league.rankInLeague}/${league.leagueSize}',
-                        style: const TextStyle(fontWeight: FontWeight.w700),
-                      ),
-                      subtitle: Text(
-                        tx(
-                          'Zobacz tabelę ligi tygodnia i rekordy 1–10 km',
-                          'View weekly league standings & 1–10 km PRs',
+                    ),
+                  ),
+                  if (league != null) ...[
+                    const SizedBox(height: 8),
+                    Card(
+                      clipBehavior: Clip.antiAlias,
+                      child: ListTile(
+                        leading: Text(
+                          league.tierBadge,
+                          style: const TextStyle(fontSize: 26),
                         ),
-                      ),
-                      trailing: const Icon(Icons.chevron_right),
-                      onTap: () => Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (_) => LeaderboardScreen(
-                            sessions: h.sessions,
-                            userName: runnerName,
+                        title: Text(
+                          '${league.tierName} · #${league.rankInLeague}/${league.leagueSize}',
+                          style: const TextStyle(fontWeight: FontWeight.w700),
+                        ),
+                        subtitle: Text(
+                          tx(
+                            'Zobacz tabelę ligi tygodnia i rekordy 1–10 km',
+                            'View weekly league standings & 1–10 km PRs',
+                          ),
+                        ),
+                        trailing: const Icon(Icons.chevron_right),
+                        onTap: () => Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder: (_) => LeaderboardScreen(
+                              sessions: h.sessions,
+                              userName: runnerName,
+                            ),
                           ),
                         ),
                       ),
                     ),
-                  ),
+                  ],
                   const SizedBox(height: 16),
                   Text(
                     isEn
@@ -407,7 +635,11 @@ class _HistoryScreenState extends State<HistoryScreen> {
               padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
               sliver: SliverList.builder(
                 itemCount: st.sessions.length,
-                itemBuilder: (_, i) => _SessionTile(s: st.sessions[i], h: h),
+                itemBuilder: (_, i) => _SessionTile(
+                  s: st.sessions[i],
+                  h: h,
+                  showRank: rankingEnabled,
+                ),
               ),
             ),
         ],
@@ -438,7 +670,8 @@ class _Record extends StatelessWidget {
 class _SessionTile extends StatelessWidget {
   final WorkoutSession s;
   final HistoryStore h;
-  const _SessionTile({required this.s, required this.h});
+  final bool showRank;
+  const _SessionTile({required this.s, required this.h, required this.showRank});
 
   @override
   Widget build(BuildContext context) {
@@ -489,7 +722,7 @@ class _SessionTile extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.end,
           children: [
             Text('${s.kcal.toStringAsFixed(0)} kcal'),
-            if (s.rankPlace != null && s.rankTotal != null)
+            if (showRank && s.rankPlace != null && s.rankTotal != null)
               Text(
                 '🏆 #${s.rankPlace}/${s.rankTotal}',
                 style: TextStyle(
@@ -749,7 +982,9 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
                       unit: '%',
                       icon: Icons.terrain,
                     ),
-                    if (s.rankPlace != null && s.rankTotal != null)
+                    if (settings.rankingEnabled &&
+                        s.rankPlace != null &&
+                        s.rankTotal != null)
                       MetricTile(
                         label: tx('Miejsce w stawce', 'Race rank'),
                         value: '#${s.rankPlace}',
@@ -788,10 +1023,7 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
                       ),
                       if (s.aiSummary != null) ...[
                         const SizedBox(height: 6),
-                        Text(
-                          s.aiSummary!,
-                          style: const TextStyle(height: 1.4),
-                        ),
+                        FormattedAiText(s.aiSummary!),
                       ] else ...[
                         const SizedBox(height: 6),
                         Text(

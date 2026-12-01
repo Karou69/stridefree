@@ -1,4 +1,4 @@
-// Protokół Bluetooth FitShow (bieżnie z modułem FitShow bez obsługi FTMS).
+// Protokół Bluetooth FitShow (priorytetowy Stop z czyszczeniem kolejki, bezpieczny restart z PAU).
 import 'dart:async';
 import 'dart:collection';
 import 'dart:typed_data';
@@ -133,6 +133,7 @@ class FitShowTreadmill extends Treadmill {
   bool _pendingTarget = false;
   bool _wasRunning = false;
   bool _wasPaused = false;
+  bool _stopping = false;
 
   FitShowTreadmill._(this.device, this.speedFactor);
 
@@ -371,14 +372,14 @@ class FitShowTreadmill extends Treadmill {
     if (st == null) return;
     state = st.state;
 
-    if (state == fsStateRunning && _pendingTarget) {
+    if (state == fsStateRunning && _pendingTarget && !_stopping) {
       _pendingTarget = false;
       _sendTarget();
     }
 
     bool? hwPaused;
     bool? safety;
-    if (state == fsStateRunning) {
+    if (state == fsStateRunning && !_stopping) {
       _wasRunning = true;
       _wasPaused = false;
       hwPaused = false;
@@ -418,6 +419,7 @@ class FitShowTreadmill extends Treadmill {
   }
 
   void _sendTarget() {
+    if (_stopping) return;
     final effSpeed = _targetSpeed > 0 ? _targetSpeed : minSpeed;
     final s = (effSpeed / speedFactor * 10).round().clamp(0, 255);
     final i = _targetIncline.round();
@@ -426,16 +428,16 @@ class FitShowTreadmill extends Treadmill {
 
   @override
   Future<void> start() async {
+    _stopping = false;
     final needReset = state == fsStatePaused || _wasPaused;
     _wasPaused = false;
     if (_targetSpeed > 0 || _targetIncline > 0) {
       _pendingTarget = true;
     }
     if (needReset) {
-      // Czysty restart ze stanu PAU / po kluczu bezpieczeństwa, bez przerywania odliczania
       _send([fsControl, fsCtrlStop]);
-      await Future.delayed(const Duration(milliseconds: 700));
-      if (_disposed) return;
+      await Future.delayed(const Duration(milliseconds: 1000));
+      if (_disposed || _stopping) return;
       if (_targetSpeed > 0 || _targetIncline > 0) {
         _pendingTarget = true;
       }
@@ -447,6 +449,7 @@ class FitShowTreadmill extends Treadmill {
 
   @override
   Future<void> pause() async {
+    _stopping = false;
     _wasRunning = false;
     _wasPaused = true;
     _send([fsControl, fsCtrlPause]);
@@ -454,16 +457,24 @@ class FitShowTreadmill extends Treadmill {
 
   @override
   Future<void> stop() async {
+    _stopping = true;
     _wasRunning = false;
     _wasPaused = false;
     _pendingTarget = false;
     _targetSpeed = 0;
     _targetIncline = 0;
+    _queue.clear();
     _send([fsControl, fsCtrlStop]);
+    Future.delayed(const Duration(milliseconds: 500), () {
+      if (!_disposed && _stopping && state == fsStateRunning) {
+        _send([fsControl, fsCtrlStop]);
+      }
+    });
   }
 
   @override
   Future<void> setSpeed(double kmh) async {
+    if (_stopping) return;
     _targetSpeed = kmh.clamp(minSpeed, maxSpeed);
     if (state == fsStateRunning) {
       _sendTarget();
@@ -474,7 +485,7 @@ class FitShowTreadmill extends Treadmill {
 
   @override
   Future<void> setIncline(double pct) async {
-    if (!supportsIncline) return;
+    if (!supportsIncline || _stopping) return;
     _targetIncline = pct.clamp(minIncline, maxIncline);
     if (state == fsStateRunning) {
       _sendTarget();

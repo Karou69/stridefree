@@ -1,7 +1,8 @@
-// Generator paczek treningów, analiza po biegu oraz nadzór trenera AI na żywo
-// (z kompaktowym kontekstem dla minimalnego zużycia tokenów + fallback offline).
+// Generator paczek treningów (z makro-blokami: łuki/półkola, interwały, piramidy, fale),
+// analiza pojedynczego biegu i całych okresów (30 dni / rok) oraz nadzór trenera AI na żywo.
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show kIsWeb;
 
@@ -229,20 +230,26 @@ Future<List<WorkoutProgram>> generateWorkoutPack({
       ? 'Write names and short descriptions in English.'
       : 'Nazwy i krótkie opisy napisz po polsku.';
   final inclineInfo = manualIncline
-      ? 'Fixed manual incline ${manualInclinePct.toStringAsFixed(1)}%, set "incline":0.'
+      ? 'Fixed manual incline ${manualInclinePct.toStringAsFixed(1)}%, set incline=0.'
       : 'Motorized incline 0..12%.';
 
   final systemPrompt =
-      'Running coach. Return ONLY JSON for $count progressive treadmill workouts tailored to user history.\n'
+      'Running coach. Return ONLY JSON for $count varied progressive treadmill workouts tailored to user history.\n'
       '$langInstruction\n'
       'Speed bounds: 2.0..${speedLimit.toStringAsFixed(1)} km/h. $inclineInfo\n'
-      'Use optional "endSpeed" for sloped warm-ups/progressions/cool-downs.\n'
-      'Schema:{"programs":[{"name":"...","description":"...","segments":[{"durationSec":300,"speed":4.5,"endSpeed":6.0,"incline":0}]}]}';
+      'Inside "segments", you may mix any of these compact blocks (all auto-expand cleanly):\n'
+      '1) Flat/ramp: {"durationSec":300,"speed":4.5,"endSpeed":6.0,"incline":0}\n'
+      '2) Curved arch/dome (smooth sine rise to peak & fall): {"type":"arch","durationSec":900,"minSpeed":5.5,"peakSpeed":10.5,"incline":1,"peakIncline":5}\n'
+      '3) Interval cycles: {"type":"intervals","reps":8,"fastSec":30,"fastSpeed":12.0,"fastIncline":2,"slowSec":90,"slowSpeed":5.5,"slowIncline":0}\n'
+      '4) Pyramid (up & down steps): {"type":"pyramid","steps":4,"stepSec":120,"startSpeed":6.0,"peakSpeed":11.0,"incline":0,"peakIncline":4}\n'
+      '5) Progression (stepped build): {"type":"progression","steps":4,"stepSec":180,"startSpeed":6.0,"endSpeed":10.0,"incline":0,"endIncline":3}\n'
+      '6) Waves (repeated sine surges): {"type":"wave","reps":3,"cycleSec":240,"lowSpeed":6.0,"highSpeed":9.5,"incline":1,"peakIncline":4}\n'
+      'Root schema:{"programs":[{"name":"...","description":"...","segments":[...]}]}';
 
   final userGoal = prompt.trim().isEmpty
       ? tx(
-          'Zróżnicowana paczka treningów na poprawę kondycji i spalanie',
-          'Diverse pack for endurance and fat burn',
+          'Zróżnicowana paczka treningów (łuki, interwały, piramida, progresja) pod moją historię',
+          'Diverse pack (arches, intervals, pyramid, progression) tailored to my history',
         )
       : prompt.trim();
 
@@ -268,11 +275,15 @@ Future<String> analyzeWorkoutWithAi({
   required WorkoutSession s,
   required String compactHistoryContext,
 }) async {
-  final lang = isEn ? 'Answer in concise English.' : 'Odpowiedz zwięźle po polsku.';
+  final lang = isEn
+      ? 'Answer in clear, well-spaced English.'
+      : 'Odpowiedz po polsku, z poprawnymi spacjami i interpunkcją.';
   final systemPrompt =
-      'Running coach. $lang Max 110 words in 3 short bullet points: '
-      '1) Ocena treningu i tętna/tempa, 2) Regeneracja i technika, 3) Konkretna propozycja kolejnego treningu. '
-      'No fluff.';
+      'Running coach. $lang Max 130 words in 3 concise bullet points:\n'
+      '• **Ocena treningu:** tempo, tętno i wysiłek\n'
+      '• **Regeneracja i technika:** praktyczna wskazówka\n'
+      '• **Kolejny trening:** konkretna propozycja\n'
+      'Always leave a space after colons and asterisks. No fluff.';
 
   final hrPart = s.avgHr != null
       ? 'avgHR=${s.avgHr},maxHR=${s.maxHr ?? s.avgHr}'
@@ -291,7 +302,56 @@ Future<String> analyzeWorkoutWithAi({
     systemPrompt: systemPrompt,
     userPrompt: userPrompt,
     jsonMode: false,
-    maxTokens: 420,
+    maxTokens: 450,
+  );
+  return text.trim();
+}
+
+/// Analiza zbiorcza okresu z Historii (np. ostatnie 30 dni, ten tydzień, cały rok).
+Future<String> analyzePeriodWithAi({
+  required String provider,
+  required String apiKey,
+  required String model,
+  required String baseUrl,
+  required String periodLabel,
+  required int workoutsCount,
+  required double totalKm,
+  required int totalSec,
+  required double totalKcal,
+  required int activeDays,
+  required double? avgPaceMinPerKm,
+  required double? bestRunKm,
+  required String? deltaText,
+  required String compactHistoryContext,
+}) async {
+  final lang = isEn
+      ? 'Answer in clear, well-spaced English.'
+      : 'Odpowiedz po polsku, z poprawnymi spacjami i interpunkcją.';
+  final systemPrompt =
+      'Running coach. $lang Analyze this training period in max 140 words across 3 bullet points:\n'
+      '• **Bilans i trend:** objętość, regularność i postęp\n'
+      '• **Obciążenie i regeneracja:** czy widać progres lub ryzyko przemęczenia\n'
+      '• **Plan na najbliższy czas:** 2 konkretne kroki treningowe\n'
+      'Always put spaces properly around **bold** words and colons.';
+
+  final paceStr = avgPaceMinPerKm != null ? fmtPace(avgPaceMinPerKm) : 'n/a';
+  final userPrompt =
+      '$compactHistoryContext\n'
+      'SelectedPeriod($periodLabel):runs=$workoutsCount,km=${totalKm.toStringAsFixed(1)},'
+      'hours=${(totalSec / 3600).toStringAsFixed(1)},kcal=${totalKcal.round()},'
+      'activeDays=$activeDays,avgPace=$paceStr/km,'
+      'bestRun=${bestRunKm?.toStringAsFixed(1) ?? '0'}km'
+      '${deltaText != null && deltaText.isNotEmpty ? ',trend=$deltaText' : ''}';
+
+  final text = await _callAi(
+    provider: provider,
+    apiKey: apiKey,
+    model: model,
+    baseUrl: baseUrl,
+    systemPrompt: systemPrompt,
+    userPrompt: userPrompt,
+    jsonMode: false,
+    maxTokens: 480,
   );
   return text.trim();
 }
@@ -366,7 +426,9 @@ Future<AiSupervisionDecision> superviseWorkoutWithAi({
       'Respect HR ceiling if provided. Plan cooldown in final 3 minutes.\n'
       'Schema:{"speed":7.5,"incline":0,"mode":"steady","nextSec":180,"msg":"..."}';
 
-  final remMin = ((targetDurationSec - elapsedSec) / 60).clamp(0, 180).toStringAsFixed(1);
+  final remMin = ((targetDurationSec - elapsedSec) / 60)
+      .clamp(0, 180)
+      .toStringAsFixed(1);
   final hrInfo = hr != null
       ? 'HR=$hr(avg=${avgHr ?? hr},trend=${hrTrendBpmPerMin >= 0 ? '+' : ''}$hrTrendBpmPerMin/m,maxHR=$maxHr${targetHrCeiling != null ? ',ceil=$targetHrCeiling' : ''})'
       : 'noHR';
@@ -452,7 +514,6 @@ AiSupervisionDecision localCoachDecision({
       ? null
       : (preset == AiCoachPreset.fatBurn ? 2.0 : 1.0).clamp(0.0, maxIncline);
 
-  // 1. Rozgrzewka (pierwsze 3 min)
   if (elapsedSec < 180 && targetDurationSec >= 480) {
     final spd = clampSpd(elapsedSec < 60 ? 4.2 : 5.2);
     return AiSupervisionDecision(
@@ -468,7 +529,6 @@ AiSupervisionDecision localCoachDecision({
     );
   }
 
-  // 2. Schłodzenie (ostatnie 3 min)
   if (remaining <= 180 && targetDurationSec >= 600) {
     final spd = clampSpd(remaining <= 60 ? 3.5 : 4.5);
     return AiSupervisionDecision(
@@ -484,7 +544,6 @@ AiSupervisionDecision localCoachDecision({
     );
   }
 
-  // 3. Ochrona sufitu tętna
   final ceiling = targetHrCeiling ?? (maxHr * 0.90).round();
   if (hr != null && hr > ceiling) {
     final spd = clampSpd(currentSpeed - 0.6);
@@ -501,7 +560,6 @@ AiSupervisionDecision localCoachDecision({
     );
   }
 
-  // 4. Część główna według trybu
   final (targetZLow, targetZHigh, defaultCruise) = switch (preset) {
     AiCoachPreset.fatBurn => (0.60, 0.72, 6.2),
     AiCoachPreset.endurance => (0.68, 0.80, 7.8),
@@ -597,6 +655,171 @@ String _stripJsonObject(String raw) {
   return clean;
 }
 
+List<Segment> _expandAiSegmentBlock(
+  Map rs,
+  double maxSpd,
+  bool manualIncline,
+) {
+  double spdClamp(num? v, double fallback) => double.parse(
+    (v?.toDouble() ?? fallback).clamp(1.0, maxSpd).toStringAsFixed(1),
+  );
+  double incClamp(num? v, [double fallback = 0.0]) => manualIncline
+      ? 0.0
+      : double.parse((v?.toDouble() ?? fallback).clamp(0.0, 15.0).toStringAsFixed(1));
+
+  final type = (rs['type'] as String?)?.trim().toLowerCase() ?? 'flat';
+
+  // 1) Półkole / dzwon sinusoidalny (arch / bell)
+  if (type == 'arch' || type == 'bell' || type == 'dome') {
+    final total = ((rs['durationSec'] as num?)?.toInt() ?? 600).clamp(60, 7200);
+    final minS = spdClamp(rs['minSpeed'] as num? ?? rs['speed'] as num?, 5.0);
+    final peakS = spdClamp(
+      rs['peakSpeed'] as num? ?? rs['maxSpeed'] as num? ?? rs['endSpeed'] as num?,
+      (minS + 3.5).clamp(1.0, maxSpd),
+    );
+    final baseI = incClamp(rs['incline'] as num?);
+    final peakI = incClamp(rs['peakIncline'] as num?, baseI);
+    const slices = 10;
+    final sliceDur = (total / slices).round().clamp(15, 720);
+    final out = <Segment>[];
+    for (var k = 0; k < slices; k++) {
+      final s0 = math.sin(math.pi * (k / slices));
+      final s1 = math.sin(math.pi * ((k + 1) / slices));
+      final sp0 = spdClamp(minS + (peakS - minS) * s0, minS);
+      final sp1 = spdClamp(minS + (peakS - minS) * s1, minS);
+      final inc = incClamp(baseI + (peakI - baseI) * ((s0 + s1) / 2), baseI);
+      out.add(
+        Segment(
+          durationSec: sliceDur,
+          speed: sp0,
+          endSpeed: sp1 == sp0 ? null : sp1,
+          incline: inc.roundToDouble(),
+        ),
+      );
+    }
+    return out;
+  }
+
+  // 2) Cykle interwałowe (intervals / cycles)
+  if (type == 'intervals' || type == 'interval' || type == 'cycles') {
+    final reps = ((rs['reps'] as num?)?.toInt() ?? 6).clamp(1, 30);
+    final fastSec = ((rs['fastSec'] as num?)?.toInt() ?? 45).clamp(15, 1800);
+    final slowSec = ((rs['slowSec'] as num?)?.toInt() ?? 75).clamp(15, 1800);
+    final fastSpd = spdClamp(rs['fastSpeed'] as num?, 10.5);
+    final slowSpd = spdClamp(rs['slowSpeed'] as num?, 5.5);
+    final fastInc = incClamp(rs['fastIncline'] as num? ?? rs['incline'] as num?);
+    final slowInc = incClamp(rs['slowIncline'] as num?, 0.0);
+    return [
+      for (var r = 0; r < reps; r++) ...[
+        Segment(durationSec: fastSec, speed: fastSpd, incline: fastInc),
+        Segment(durationSec: slowSec, speed: slowSpd, incline: slowInc),
+      ],
+    ];
+  }
+
+  // 3) Piramida (pyramid)
+  if (type == 'pyramid') {
+    final steps = ((rs['steps'] as num?)?.toInt() ?? 4).clamp(2, 10);
+    final stepSec = ((rs['stepSec'] as num?)?.toInt() ?? 120).clamp(15, 1800);
+    final startS = spdClamp(rs['startSpeed'] as num? ?? rs['minSpeed'] as num?, 6.0);
+    final peakS = spdClamp(rs['peakSpeed'] as num? ?? rs['maxSpeed'] as num?, 11.0);
+    final baseI = incClamp(rs['incline'] as num?);
+    final peakI = incClamp(rs['peakIncline'] as num?, baseI);
+    final out = <Segment>[];
+    for (var i = 0; i < steps; i++) {
+      final f = steps == 1 ? 1.0 : i / (steps - 1);
+      out.add(
+        Segment(
+          durationSec: stepSec,
+          speed: spdClamp(startS + (peakS - startS) * f, startS),
+          incline: incClamp(baseI + (peakI - baseI) * f, baseI).roundToDouble(),
+        ),
+      );
+    }
+    for (var i = steps - 2; i >= 0; i--) {
+      final f = steps == 1 ? 0.0 : i / (steps - 1);
+      out.add(
+        Segment(
+          durationSec: stepSec,
+          speed: spdClamp(startS + (peakS - startS) * f, startS),
+          incline: incClamp(baseI + (peakI - baseI) * f, baseI).roundToDouble(),
+        ),
+      );
+    }
+    return out;
+  }
+
+  // 4) Bieg progresywny krokowy (progression / build)
+  if (type == 'progression' || type == 'build') {
+    final steps = ((rs['steps'] as num?)?.toInt() ?? 4).clamp(2, 12);
+    final stepSec = ((rs['stepSec'] as num?)?.toInt() ?? 180).clamp(15, 1800);
+    final startS = spdClamp(rs['startSpeed'] as num? ?? rs['speed'] as num?, 6.0);
+    final endS = spdClamp(rs['endSpeed'] as num?, 10.0);
+    final startI = incClamp(rs['startIncline'] as num? ?? rs['incline'] as num?);
+    final endI = incClamp(rs['endIncline'] as num?, startI);
+    return [
+      for (var i = 0; i < steps; i++)
+        Segment(
+          durationSec: stepSec,
+          speed: spdClamp(
+            startS + (endS - startS) * (i / (steps - 1)),
+            startS,
+          ),
+          incline: incClamp(
+            startI + (endI - startI) * (i / (steps - 1)),
+            startI,
+          ).roundToDouble(),
+        ),
+    ];
+  }
+
+  // 5) Fale sinusoidalne (wave / waves)
+  if (type == 'wave' || type == 'waves') {
+    final reps = ((rs['reps'] as num?)?.toInt() ?? 3).clamp(1, 10);
+    final cycleSec = ((rs['cycleSec'] as num?)?.toInt() ?? 240).clamp(60, 1800);
+    final lowS = spdClamp(rs['lowSpeed'] as num? ?? rs['minSpeed'] as num?, 6.0);
+    final highS = spdClamp(rs['highSpeed'] as num? ?? rs['peakSpeed'] as num?, 9.5);
+    final baseI = incClamp(rs['incline'] as num?);
+    final peakI = incClamp(rs['peakIncline'] as num?, baseI);
+    const slices = 6;
+    final sliceDur = (cycleSec / slices).round().clamp(15, 600);
+    final out = <Segment>[];
+    for (var r = 0; r < reps; r++) {
+      for (var k = 0; k < slices; k++) {
+        final s0 = (1 - math.cos(2 * math.pi * (k / slices))) / 2;
+        final s1 = (1 - math.cos(2 * math.pi * ((k + 1) / slices))) / 2;
+        final sp0 = spdClamp(lowS + (highS - lowS) * s0, lowS);
+        final sp1 = spdClamp(lowS + (highS - lowS) * s1, lowS);
+        out.add(
+          Segment(
+            durationSec: sliceDur,
+            speed: sp0,
+            endSpeed: sp1 == sp0 ? null : sp1,
+            incline: incClamp(baseI + (peakI - baseI) * ((s0 + s1) / 2), baseI)
+                .roundToDouble(),
+          ),
+        );
+      }
+    }
+    return out;
+  }
+
+  // 6) Klasyczny etap płaski lub skos (flat / ramp)
+  final dur = ((rs['durationSec'] as num?)?.toInt() ?? 0).clamp(15, 7200);
+  final spd = spdClamp(rs['speed'] as num?, 5.0);
+  final rawEnd = (rs['endSpeed'] as num?);
+  final endSpd = rawEnd == null ? null : spdClamp(rawEnd, spd);
+  final inc = incClamp(rs['incline'] as num?);
+  return [
+    Segment(
+      durationSec: dur,
+      speed: spd,
+      endSpeed: endSpd == spd ? null : endSpd,
+      incline: inc,
+    ),
+  ];
+}
+
 List<WorkoutProgram> _parseAiProgramsJson(
   String raw,
   double speedLimit,
@@ -628,27 +851,7 @@ List<WorkoutProgram> _parseAiProgramsJson(
     final segs = <Segment>[];
     for (final rs in rawSegs) {
       if (rs is! Map) continue;
-      final dur = ((rs['durationSec'] as num?)?.toInt() ?? 0).clamp(15, 7200);
-      final spd = double.parse(
-        ((rs['speed'] as num?)?.toDouble() ?? 5.0)
-            .clamp(1.0, maxSpd)
-            .toStringAsFixed(1),
-      );
-      final rawEnd = (rs['endSpeed'] as num?)?.toDouble();
-      final endSpd = rawEnd == null
-          ? null
-          : double.parse(rawEnd.clamp(1.0, maxSpd).toStringAsFixed(1));
-      final inc = manualIncline
-          ? 0.0
-          : ((rs['incline'] as num?)?.toDouble() ?? 0.0).clamp(0.0, 15.0);
-      segs.add(
-        Segment(
-          durationSec: dur,
-          speed: spd,
-          endSpeed: endSpd == spd ? null : endSpd,
-          incline: inc,
-        ),
-      );
+      segs.addAll(_expandAiSegmentBlock(rs, maxSpd, manualIncline));
     }
     if (segs.isEmpty) continue;
 

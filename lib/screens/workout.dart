@@ -1,4 +1,4 @@
-// Ekran aktywnego treningu: odliczanie, metryki na żywo, ranking FitShow, nadzór trenera AI i sterowanie.
+// Ekran aktywnego treningu: odliczanie, metryki na żywo, zwijany ranking FitShow, nadzór trenera AI i sterowanie.
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
@@ -642,6 +642,7 @@ class _LiveWorkoutStats extends StatefulWidget {
 
 class _LiveWorkoutStatsState extends State<_LiveWorkoutStats> {
   bool _showPaceHero = false;
+  bool _rankingMinimized = false;
   MetricDetail? _activeDetail;
 
   @override
@@ -712,7 +713,10 @@ class _LiveWorkoutStatsState extends State<_LiveWorkoutStats> {
             SizedBox(height: isLandscape ? 4 : 8),
             LiveRankingBar(
               race: wc.race,
+              minimized: _rankingMinimized,
               onTap: () => setState(() => _activeDetail = MetricDetail.ranking),
+              onToggleMinimize: () =>
+                  setState(() => _rankingMinimized = !_rankingMinimized),
             ),
           ],
           SizedBox(height: isLandscape ? 6 : 10),

@@ -1,4 +1,4 @@
-// Wspólne komponenty interfejsu: kafelki metryk, sterowanie +/-, wykresy.
+// Wspólne komponenty interfejsu: kafelki metryk, sterowanie +/-, wykresy oraz renderer tekstu AI.
 import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
 
@@ -33,6 +33,135 @@ const List<String> _enZoneNames = [
 ];
 
 List<String> get zoneNames => isEn ? _enZoneNames : _plZoneNames;
+
+/// Czytelnie formatuje odpowiedzi trenera AI (obsługuje **pogrubienie**, *kursywę*,
+/// poprawia błędne spacje wokół `* *` i zamienia znaczniki listy na estetyczne punkty).
+class FormattedAiText extends StatelessWidget {
+  final String text;
+  const FormattedAiText(this.text, {super.key});
+
+  static String _normalize(String raw) {
+    var s = raw.replaceAll('\r\n', '\n').trim();
+    // Naprawia "* * tekst * *" lub "**tekst**coś" bez spacji
+    s = s.replaceAll(RegExp(r'\*\s+\*(?=[^\n*])'), '**');
+    s = s.replaceAllMapped(
+      RegExp(r'\*\*([^*]+?)\*\*(?=[\p{L}\p{N}])', unicode: true),
+      (m) => '**${m[1]}** ',
+    );
+    s = s.replaceAllMapped(
+      RegExp(r'([.:;!?])(?=[\p{L}])', unicode: true),
+      (m) => '${m[1]} ',
+    );
+    return s;
+  }
+
+  static List<InlineSpan> _parseInline(
+    String line,
+    TextStyle base,
+    TextStyle bold,
+    TextStyle italic,
+  ) {
+    final spans = <InlineSpan>[];
+    final tokenRegex = RegExp(r'\*\*(.+?)\*\*|\*(.+?)\*');
+    var last = 0;
+    for (final m in tokenRegex.allMatches(line)) {
+      if (m.start > last) {
+        final plain = line.substring(last, m.start).replaceAll('*', '');
+        if (plain.isNotEmpty) spans.add(TextSpan(text: plain, style: base));
+      }
+      if (m[1] != null) {
+        spans.add(
+          TextSpan(text: m[1]!.trim(), style: bold),
+        );
+      } else if (m[2] != null) {
+        spans.add(
+          TextSpan(text: m[2]!.trim(), style: italic),
+        );
+      }
+      last = m.end;
+    }
+    if (last < line.length) {
+      final tail = line.substring(last).replaceAll('*', '');
+      if (tail.isNotEmpty) spans.add(TextSpan(text: tail, style: base));
+    }
+    if (spans.isEmpty) {
+      spans.add(TextSpan(text: line.replaceAll('*', ''), style: base));
+    }
+    return spans;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final baseStyle = TextStyle(
+      fontSize: 13.5,
+      height: 1.45,
+      color: cs.onSurface.withValues(alpha: 0.92),
+    );
+    final boldStyle = baseStyle.copyWith(
+      fontWeight: FontWeight.w700,
+      color: cs.onSurface,
+    );
+    final italicStyle = baseStyle.copyWith(fontStyle: FontStyle.italic);
+
+    final lines = _normalize(text)
+        .split('\n')
+        .map((l) => l.trim())
+        .where((l) => l.isNotEmpty)
+        .toList();
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        for (var i = 0; i < lines.length; i++) ...[
+          if (i > 0) const SizedBox(height: 6),
+          Builder(
+            builder: (_) {
+              var line = lines[i];
+              String? bullet;
+              final bulletMatch = RegExp(
+                r'^(?:[-•*]|\d+[.)])\s+(.*)$',
+              ).firstMatch(line);
+              if (bulletMatch != null) {
+                bullet = line.startsWith(RegExp(r'\d+[.)]'))
+                    ? line.split(RegExp(r'\s+')).first
+                    : '•';
+                line = bulletMatch[1]!.trim();
+              } else if (line.startsWith('*') && !line.startsWith('**')) {
+                bullet = '•';
+                line = line.substring(1).trim();
+              }
+              final rich = Text.rich(
+                TextSpan(
+                  children: _parseInline(
+                    line,
+                    baseStyle,
+                    boldStyle,
+                    italicStyle,
+                  ),
+                ),
+              );
+              if (bullet == null) return rich;
+              return Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SizedBox(
+                    width: bullet == '•' ? 14 : 22,
+                    child: Text(
+                      bullet,
+                      style: boldStyle.copyWith(color: cs.primary),
+                    ),
+                  ),
+                  Expanded(child: rich),
+                ],
+              );
+            },
+          ),
+        ],
+      ],
+    );
+  }
+}
 
 class MetricTile extends StatelessWidget {
   final String label;

@@ -1,4 +1,4 @@
-// Ekran główny: połączenie z urządzeniami, cel biegu, trening pod nadzorem AI oraz podgląd Ligi.
+// Ekran główny: połączenie z urządzeniami, cel biegu, trening pod nadzorem AI oraz opcjonalna Liga.
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -58,8 +58,12 @@ class _HomeScreenState extends State<HomeScreen> {
     final runnerName = context.select<SettingsStore, String>(
       (s) => s.runnerName,
     );
-    final sessions = context.watch<HistoryStore>().sessions;
-    final league = computeLeagueInfo(sessions, userName: runnerName);
+    final sessions = rankingEnabled
+        ? context.watch<HistoryStore>().sessions
+        : const <WorkoutSession>[];
+    final league = rankingEnabled
+        ? computeLeagueInfo(sessions, userName: runnerName)
+        : null;
     final cs = Theme.of(context).colorScheme;
 
     return Scaffold(
@@ -95,26 +99,27 @@ class _HomeScreenState extends State<HomeScreen> {
                   ),
                 ),
                 const Spacer(),
-                ActionChip(
-                  visualDensity: VisualDensity.compact,
-                  avatar: Text(
-                    league.tierBadge,
-                    style: const TextStyle(fontSize: 14),
-                  ),
-                  label: Text(
-                    '#${league.rankInLeague}',
-                    style: const TextStyle(fontWeight: FontWeight.w800),
-                  ),
-                  onPressed: () => Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (_) => LeaderboardScreen(
-                        sessions: sessions,
-                        userName: runnerName,
+                if (league != null)
+                  ActionChip(
+                    visualDensity: VisualDensity.compact,
+                    avatar: Text(
+                      league.tierBadge,
+                      style: const TextStyle(fontSize: 14),
+                    ),
+                    label: Text(
+                      '#${league.rankInLeague}',
+                      style: const TextStyle(fontWeight: FontWeight.w800),
+                    ),
+                    onPressed: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => LeaderboardScreen(
+                          sessions: sessions,
+                          userName: runnerName,
+                        ),
                       ),
                     ),
                   ),
-                ),
               ],
             ),
             const SizedBox(height: 16),
@@ -149,8 +154,16 @@ class _HomeScreenState extends State<HomeScreen> {
                     'Kcal',
                     Icons.local_fire_department_outlined,
                   ),
-                  (GoalType.hrZone, tx('Okno tętna', 'HR Zone'), Icons.favorite_border),
-                  (GoalType.aiCoach, tx('Trener AI', 'AI Coach'), Icons.auto_awesome),
+                  (
+                    GoalType.hrZone,
+                    tx('Okno tętna', 'HR Zone'),
+                    Icons.favorite_border,
+                  ),
+                  (
+                    GoalType.aiCoach,
+                    tx('Trener AI', 'AI Coach'),
+                    Icons.auto_awesome,
+                  ),
                 ])
                   ChoiceChip(
                     avatar: Icon(icon, size: 16),

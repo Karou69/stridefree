@@ -1,4 +1,4 @@
-// Profil i ustawienia (zsynchronizowane kontrolery, ranking FitShow, generator AI, chmura GitHub).
+// Profil i ustawienia (zwijana sekcja rankingu, zsynchronizowane pola, AI, chmura GitHub).
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -81,32 +81,38 @@ class SettingsScreen extends StatelessWidget {
               style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
             ),
           ]),
-          _Section(tx('Ranking i wyścig na żywo', 'Ranking & Live Race'), [
-            _SyncedTextField(
-              value: s.runnerName,
-              labelText: tx('Twoja nazwa w rankingu', 'Runner nickname'),
-              hintText: tx('Ty', 'You'),
-              onChanged: (v) => s.setRanking(name: v.trim()),
-            ),
-            const SizedBox(height: 4),
+          _Section(tx('Ranking, liga i wyścig na żywo', 'Ranking & Live Race'), [
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
               title: Text(
                 tx(
-                  'Pokazuj ranking na żywo podczas biegu',
-                  'Show live race ranking during runs',
+                  'Włącz rankingi i wyścigi na żywo',
+                  'Enable rankings & live races',
                 ),
               ),
               subtitle: Text(
-                tx(
-                  'Wirtualna stawka biegaczy i Twoje duchy na wzór FitShow',
-                  'FitShow-style virtual pack & personal ghost runners',
-                ),
+                s.rankingEnabled
+                    ? tx(
+                        'Aktywne w całej aplikacji (Bieg, Trening, Historia)',
+                        'Active across the app (Home, Workout, History)',
+                      )
+                    : tx(
+                        'Wyłączone — zakładki i paski rankingu są ukryte',
+                        'Disabled — ranking tabs and bars are hidden',
+                      ),
               ),
               value: s.rankingEnabled,
               onChanged: (v) => s.setRanking(enabled: v),
             ),
             if (s.rankingEnabled) ...[
+              const SizedBox(height: 4),
+              _SyncedTextField(
+                value: s.runnerName,
+                labelText: tx('Twoja nazwa w rankingu', 'Runner nickname'),
+                hintText: tx('Ty', 'You'),
+                onChanged: (v) => s.setRanking(name: v.trim()),
+              ),
+              const SizedBox(height: 4),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
                 title: Text(
