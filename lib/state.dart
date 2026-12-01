@@ -1,4 +1,4 @@
-// Stan aplikacji: ustawienia, programy, historia, chmura, urządzenia, ranking i trening (z poleceniami AI i czystą pauzą).
+// Stan aplikacji: ustawienia, programy, historia, chmura, urządzenia (z przyjazną obsługą błędu BLE 133), ranking i trening.
 import 'dart:async';
 import 'dart:convert';
 import 'dart:isolate';
@@ -26,6 +26,17 @@ String _encodeHistoryJson(List<WorkoutSession> list) =>
 
 Future<String> _encodeHistoryInIsolate(List<WorkoutSession> snapshot) =>
     Isolate.run(() => _encodeHistoryJson(snapshot));
+
+String _formatBleErr(Object e) {
+  final msg = e.toString();
+  if (msg.contains('133') || msg.contains('GATT') || msg.contains('connection')) {
+    return tx(
+      'Bieżnia odrzuciła połączenie (urządzenie uśpione lub wyłączone).',
+      'Treadmill refused connection (device asleep or turned off).',
+    );
+  }
+  return msg.replaceFirst('Exception: ', '').replaceAll('FlutterBluePlusException | ', '');
+}
 
 // ---------------------------------------------------------------------------
 class SettingsStore extends ChangeNotifier {
@@ -638,7 +649,7 @@ class DeviceManager extends ChangeNotifier {
       });
       ok = true;
     } catch (e) {
-      error = e.toString().replaceFirst('Exception: ', '');
+      error = _formatBleErr(e);
     }
     busy = false;
     notifyListeners();
@@ -721,7 +732,7 @@ class DeviceManager extends ChangeNotifier {
         }
       });
     } catch (e) {
-      error = e.toString().replaceFirst('Exception: ', '');
+      error = _formatBleErr(e);
     }
     busy = false;
     notifyListeners();
@@ -1622,8 +1633,8 @@ class WorkoutController extends ChangeNotifier {
 
   Future<void> nudgeIncline(int dir) => setIncline(targetIncline + dir * 1.0);
 
-  /// Zgodnie z życzeniem: Pauza w aplikacji natychmiast zatrzymuje bieżnię (STOP) bez resetu czasu/dystansu,
-  /// a Wznów uruchamia bieżnię ponownie (Start) od obecnego stanu treningu.
+  /// Zgodnie z życzeniem: Pauza w aplikacji to czysty STOP (bez resetu czasu/dystansu),
+  /// a Wznów uruchamia bieżnię ponownie od aktualnego stanu.
   Future<bool> togglePause() async {
     if (state == RunState.running) {
       _waitingResumeRamp = false;
@@ -1771,8 +1782,6 @@ class WorkoutController extends ChangeNotifier {
     notifyListeners();
     return snap;
   }
-
-  WorkoutSession? lastFinished;
 
   WorkoutSession? get recoverable {
     if (active) return null;
