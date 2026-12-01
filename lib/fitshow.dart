@@ -123,7 +123,6 @@ class FitShowTreadmill extends Treadmill {
   final List<int> _rxBuffer = [];
 
   Timer? _pollTimer;
-  Timer? _startWatchdog;
   Future<void> _writeLock = Future.value();
   bool _writing = false;
   bool _disposed = false;
@@ -132,8 +131,8 @@ class FitShowTreadmill extends Treadmill {
   double _targetSpeed = 0;
   double _targetIncline = 0;
   bool _pendingTarget = false;
-  bool _resumingFromPause = false;
   bool _wasRunning = false;
+  bool _wasPaused = false;
 
   FitShowTreadmill._(this.device, this.speedFactor);
 
@@ -199,7 +198,6 @@ class FitShowTreadmill extends Treadmill {
         }
         if (s == BluetoothConnectionState.disconnected) {
           _pollTimer?.cancel();
-          _startWatchdog?.cancel();
           _queue.clear();
           _rxBuffer.clear();
         }
@@ -373,10 +371,6 @@ class FitShowTreadmill extends Treadmill {
     if (st == null) return;
     state = st.state;
 
-    if (state == fsStateRunning || state == fsStateStarting) {
-      _resumingFromPause = false;
-    }
-
     if (state == fsStateRunning && _pendingTarget) {
       _pendingTarget = false;
       _sendTarget();
@@ -386,13 +380,16 @@ class FitShowTreadmill extends Treadmill {
     bool? safety;
     if (state == fsStateRunning) {
       _wasRunning = true;
+      _wasPaused = false;
       hwPaused = false;
       safety = false;
     } else if (state == fsStateSafety || state == fsStateError) {
       _wasRunning = false;
+      _wasPaused = true;
       hwPaused = true;
       safety = true;
     } else if (state == fsStatePaused) {
+      _wasPaused = true;
       if (_wasRunning) {
         _wasRunning = false;
         hwPaused = true;
@@ -400,6 +397,7 @@ class FitShowTreadmill extends Treadmill {
       safety = false;
     } else if (_wasRunning && state != fsStateStarting) {
       _wasRunning = false;
+      _wasPaused = true;
       hwPaused = true;
     }
 
@@ -428,41 +426,36 @@ class FitShowTreadmill extends Treadmill {
 
   @override
   Future<void> start() async {
-    _startWatchdog?.cancel();
-    _resumingFromPause = state == fsStatePaused;
-    _send([fsControl, fsCtrlStart]);
+    final needReset = state == fsStatePaused || _wasPaused;
+    _wasPaused = false;
     if (_targetSpeed > 0 || _targetIncline > 0) {
       _pendingTarget = true;
     }
-    if (_resumingFromPause) {
-      _startWatchdog = Timer(const Duration(milliseconds: 1200), () {
-        if (_disposed || !_resumingFromPause || state != fsStatePaused) return;
-        _resumingFromPause = false;
-        _send([fsControl, fsCtrlStop]);
-        Future.delayed(const Duration(milliseconds: 650), () {
-          if (_disposed) return;
-          if (_targetSpeed > 0 || _targetIncline > 0) {
-            _pendingTarget = true;
-          }
-          _send([fsControl, fsCtrlStart]);
-        });
-      });
+    if (needReset) {
+      // Czysty restart ze stanu PAU / po kluczu bezpieczeństwa, bez przerywania odliczania
+      _send([fsControl, fsCtrlStop]);
+      await Future.delayed(const Duration(milliseconds: 700));
+      if (_disposed) return;
+      if (_targetSpeed > 0 || _targetIncline > 0) {
+        _pendingTarget = true;
+      }
+      _send([fsControl, fsCtrlStart]);
+      return;
     }
+    _send([fsControl, fsCtrlStart]);
   }
 
   @override
   Future<void> pause() async {
-    _startWatchdog?.cancel();
-    _resumingFromPause = false;
     _wasRunning = false;
+    _wasPaused = true;
     _send([fsControl, fsCtrlPause]);
   }
 
   @override
   Future<void> stop() async {
-    _startWatchdog?.cancel();
-    _resumingFromPause = false;
     _wasRunning = false;
+    _wasPaused = false;
     _pendingTarget = false;
     _targetSpeed = 0;
     _targetIncline = 0;
@@ -494,10 +487,9 @@ class FitShowTreadmill extends Treadmill {
   Future<void> disconnect() async {
     if (_disposed) return;
     _disposed = true;
-    _resumingFromPause = false;
     _wasRunning = false;
+    _wasPaused = false;
     _pollTimer?.cancel();
-    _startWatchdog?.cancel();
     _queue.clear();
     _rxBuffer.clear();
     for (final s in _subs) {

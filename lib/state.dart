@@ -1,4 +1,4 @@
-// Stan aplikacji: ustawienia, programy, historia, chmura, urządzenia, ranking i trening (w tym nadzór AI i pełna synchronizacja pauzy/klucza).
+// Stan aplikacji: ustawienia (z sekretami w kopii .json), programy, historia, chmura, urządzenia, ranking i trening.
 import 'dart:async';
 import 'dart:convert';
 import 'dart:isolate';
@@ -1068,7 +1068,6 @@ class WorkoutController extends ChangeNotifier {
     _lastDataAt = now;
     final counting = state == RunState.running || pausedByDisconnect;
 
-    // 1. Wykrycie pauzy / klucza bezpieczeństwa z bieżni
     if (state == RunState.running &&
         (d.safetyStop == true || d.hardwarePaused == true) &&
         elapsed >= 3 &&
@@ -1077,7 +1076,6 @@ class WorkoutController extends ChangeNotifier {
       return;
     }
 
-    // 2. Wykrycie wznowienia bezpośrednio z panelu bieżni
     if (state == RunState.paused && !pausedByDisconnect) {
       final spd = d.speedKmh ?? 0;
       if (spd < 0.3) _sawBeltStoppedSincePause = true;
@@ -1228,7 +1226,6 @@ class WorkoutController extends ChangeNotifier {
 
     final v = speed;
 
-    // Uniwersalny watchdog zatrzymania pasa (wyłapuje wyjęcie klucza bezpieczeństwa ---- lub pauzę bez komunikatu BLE)
     if (!_waitingResumeRamp && elapsed >= 6 && targetSpeed >= 1.0) {
       if (v < 0.25) {
         _zeroSpeedSec++;
@@ -1694,7 +1691,7 @@ class WorkoutController extends ChangeNotifier {
       _resumeClock();
       state = RunState.running;
       _waitingResumeRamp = true;
-      _resumeWaitUntil = DateTime.now().add(const Duration(milliseconds: 4500));
+      _resumeWaitUntil = DateTime.now().add(const Duration(milliseconds: 5500));
       _commandedSpeed = t.minSpeed;
       _lastSentSpeed = -1;
       await t.start();

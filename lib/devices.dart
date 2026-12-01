@@ -228,11 +228,11 @@ class FtmsTreadmill extends Treadmill {
   TreadmillData _merged = const TreadmillData();
   Future<void> _writeLock = Future.value();
   List<int>? _lastCommand;
-  double? _lastTargetSpeed;
   bool _retryingControl = false;
   bool _paused = false;
+  bool _wasPaused = false;
+  bool _startedOnce = false;
   bool _recoveringStart = false;
-  Timer? _startWatchdog;
   bool _disposed = false;
 
   FtmsTreadmill._(this.device);
@@ -275,21 +275,26 @@ class FtmsTreadmill extends Treadmill {
         dataC.onValueReceived.listen((v) {
           if (_data.isClosed) return;
           var parsed = parseTreadmillData(v);
-          if ((parsed.speedKmh ?? 0) >= 0.4 &&
-              (_merged.hardwarePaused == true || _merged.safetyStop == true)) {
+          final spd = parsed.speedKmh;
+          if (spd != null && spd >= 0.4) {
             _paused = false;
+            _wasPaused = false;
             _recoveringStart = false;
-            parsed = TreadmillData(
-              speedKmh: parsed.speedKmh,
-              inclinePct: parsed.inclinePct,
-              totalDistanceM: parsed.totalDistanceM,
-              kcal: parsed.kcal,
-              heartRate: parsed.heartRate,
-              elapsedS: parsed.elapsedS,
-              steps: parsed.steps,
-              hardwarePaused: false,
-              safetyStop: false,
-            );
+            if (_merged.hardwarePaused == true || _merged.safetyStop == true) {
+              parsed = TreadmillData(
+                speedKmh: parsed.speedKmh,
+                inclinePct: parsed.inclinePct,
+                totalDistanceM: parsed.totalDistanceM,
+                kcal: parsed.kcal,
+                heartRate: parsed.heartRate,
+                elapsedS: parsed.elapsedS,
+                steps: parsed.steps,
+                hardwarePaused: false,
+                safetyStop: false,
+              );
+            }
+          } else if (_startedOnce && spd != null && spd < 0.2) {
+            _wasPaused = true;
           }
           _merged = _merged.merge(parsed);
           _data.add(_merged);
@@ -347,18 +352,18 @@ class FtmsTreadmill extends Treadmill {
     bool? hwPaused;
     bool? safety;
     if (op == 0x01 || op == 0x02) {
-      // 0x01: Reset, 0x02: Stopped or Paused by user
       _paused = true;
+      _wasPaused = true;
       hwPaused = true;
       safety = false;
     } else if (op == 0x03) {
-      // 0x03: Stopped by safety key
       _paused = true;
+      _wasPaused = true;
       hwPaused = true;
       safety = true;
     } else if (op == 0x04) {
-      // 0x04: Started or Resumed by user
       _paused = false;
+      _wasPaused = false;
       _recoveringStart = false;
       hwPaused = false;
       safety = false;
@@ -375,19 +380,13 @@ class FtmsTreadmill extends Treadmill {
     if (_disposed || _recoveringStart || _paused) return;
     _recoveringStart = true;
     await _write([0x08, 0x01]);
-    await Future.delayed(const Duration(milliseconds: 600));
+    await Future.delayed(const Duration(milliseconds: 700));
     if (_disposed || _paused) {
       _recoveringStart = false;
       return;
     }
     await _write([0x00]);
     await _write([0x07]);
-    if (_lastTargetSpeed != null && _lastTargetSpeed! >= minSpeed) {
-      await Future.delayed(const Duration(milliseconds: 250));
-      if (!_disposed && !_paused) {
-        await setSpeed(_lastTargetSpeed!);
-      }
-    }
     _recoveringStart = false;
   }
 
@@ -402,13 +401,14 @@ class FtmsTreadmill extends Treadmill {
     debugPrint(
       'FTMS CP response op=0x${op.toRadixString(16)} res=0x${res.toRadixString(16)}',
     );
-    // Jeśli bieżnia nie wspiera komendy Pauza (0x08, 0x02), przełącz na Stop (0x08, 0x01)
-    if (op == 0x08 && _paused && _lastCommand?.length == 2 && _lastCommand![1] == 0x02) {
+    if (op == 0x08 &&
+        _paused &&
+        _lastCommand?.length == 2 &&
+        _lastCommand![1] == 0x02) {
       unawaited(_write([0x08, 0x01]));
       return;
     }
-    // Jeśli bieżnia odrzuciła Start (0x07), bo była w fizycznej pauzie (PAU), zresetuj Stop -> Start
-    if (op == 0x07 && !_paused && res != 0x05) {
+    if (op == 0x07 && !_paused && res != 0x05 && !_recoveringStart) {
       unawaited(_resetAndStart());
       return;
     }
@@ -447,45 +447,43 @@ class FtmsTreadmill extends Treadmill {
 
   @override
   Future<void> start() async {
-    _startWatchdog?.cancel();
     _paused = false;
-    _recoveringStart = false;
+    final needReset = _wasPaused;
+    _wasPaused = false;
     _merged = _merged.merge(
       const TreadmillData(hardwarePaused: false, safetyStop: false),
     );
+    if (needReset) {
+      // Czysty restart ze stanu PAU / po kluczu bezpieczeństwa, bez przerywania odliczania 3-2-1
+      await _resetAndStart();
+      _startedOnce = true;
+      return;
+    }
+    _startedOnce = true;
     await _write([0x00]);
     await _write([0x07]);
-    // Watchdog dla bieżni, które w stanie PAU ignorują samą komendę Start (0x07) bez błędu
-    _startWatchdog = Timer(const Duration(milliseconds: 1350), () {
-      if (_disposed || _paused || _recoveringStart) return;
-      if ((_merged.speedKmh ?? 0) < 0.3) {
-        unawaited(_resetAndStart());
-      }
-    });
   }
 
   @override
   Future<void> pause() {
-    _startWatchdog?.cancel();
     _paused = true;
+    _wasPaused = true;
     _recoveringStart = false;
     return _write([0x08, 0x02]);
   }
 
   @override
   Future<void> stop() {
-    _startWatchdog?.cancel();
     _paused = false;
+    _wasPaused = false;
+    _startedOnce = false;
     _recoveringStart = false;
-    _lastTargetSpeed = null;
     return _write([0x08, 0x01]);
   }
 
   @override
   Future<void> setSpeed(double kmh) {
-    final clamped = kmh.clamp(minSpeed, maxSpeed);
-    _lastTargetSpeed = clamped;
-    final v = (clamped * 100).round();
+    final v = (kmh.clamp(minSpeed, maxSpeed) * 100).round();
     return _write([0x02, v & 0xFF, (v >> 8) & 0xFF]);
   }
 
@@ -501,7 +499,6 @@ class FtmsTreadmill extends Treadmill {
   Future<void> disconnect() async {
     if (_disposed) return;
     _disposed = true;
-    _startWatchdog?.cancel();
     for (final s in _subs) {
       await s.cancel();
     }
