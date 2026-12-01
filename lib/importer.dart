@@ -566,10 +566,10 @@ List<WorkoutSession> parseTcx(String text) {
       );
       double kmh = 0;
       if (sp != null) {
-        kmh = sp * 3.6;
+        kmh = (sp * 3.6).clamp(0.0, 35.0);
       } else if (d != null && lastD != null && lastT != null) {
         final dt = t.difference(lastT).inMilliseconds / 1000;
-        if (dt > 0) kmh = (d - lastD) / dt * 3.6;
+        if (dt > 0) kmh = ((d - lastD) / dt * 3.6).clamp(0.0, 35.0);
       }
       if (d != null) lastD = d;
       lastT = t;
@@ -582,7 +582,17 @@ List<WorkoutSession> parseTcx(String text) {
         nextSample += 5;
       }
     }
-    final validHr = hrAvgs.where((h) => h > 0).toList();
+    final validLapHr = hrAvgs.where((h) => h > 0).toList();
+    final validTpHr = hrs.where((h) => h > 0).toList();
+    final avgHrVal = validLapHr.isNotEmpty
+        ? (validLapHr.reduce((a, b) => a + b) / validLapHr.length).round()
+        : (validTpHr.isNotEmpty
+              ? (validTpHr.reduce((a, b) => a + b) / validTpHr.length).round()
+              : null);
+    final maxHrVal = maxHr > 0
+        ? maxHr
+        : (validTpHr.isNotEmpty ? validTpHr.reduce(max) : null);
+
     final km = m / 1000;
     final durSec = sec.round();
     if (durSec <= 0) continue;
@@ -595,12 +605,10 @@ List<WorkoutSession> parseTcx(String text) {
         distanceKm: km,
         kcal: kcal > 0 ? kcal : _estimateKcal(km, durSec),
         maxSpeed: maxMs > 0
-            ? maxMs * 3.6
+            ? (maxMs * 3.6).clamp(0.0, 35.0)
             : (speeds.isEmpty ? 0 : speeds.reduce(max)),
-        avgHr: validHr.isEmpty
-            ? null
-            : (validHr.reduce((a, b) => a + b) / validHr.length).round(),
-        maxHr: maxHr > 0 ? maxHr : null,
+        avgHr: avgHrVal,
+        maxHr: maxHrVal,
         speedSamples: speeds,
         hrSamples: hrs,
         source: 'TCX',
@@ -627,10 +635,15 @@ List<WorkoutSession> parseGpx(String text) {
   for (final trk in _all(doc, 'trk')) {
     final pts = _all(trk, 'trkpt').toList();
     if (pts.length < 2) continue;
-    DateTime? first, last;
+    DateTime? first, last, prevT;
     double dist = 0;
     double? pLat, pLon;
     final hr = <int>[];
+    final speeds = <double>[];
+    final hrSamples = <int>[];
+    var nextSample = 0.0;
+    double maxSpd = 0;
+
     for (final p in pts) {
       final t = DateTime.tryParse(_text(p, 'time') ?? '');
       if (t != null) {
@@ -639,15 +652,33 @@ List<WorkoutSession> parseGpx(String text) {
       }
       final lat = double.tryParse(p.getAttribute('lat') ?? '');
       final lon = double.tryParse(p.getAttribute('lon') ?? '');
+      var segDist = 0.0;
       if (lat != null && lon != null) {
         if (pLat != null && pLon != null) {
-          dist += _haversine(pLat, pLon, lat, lon);
+          segDist = _haversine(pLat, pLon, lat, lon);
+          dist += segDist;
         }
         pLat = lat;
         pLon = lon;
       }
       final h = int.tryParse(_all(p, 'hr').firstOrNull?.innerText ?? '');
       if (h != null && h > 0) hr.add(h);
+
+      if (t != null && first != null) {
+        var kmh = 0.0;
+        if (prevT != null) {
+          final dt = t.difference(prevT).inMilliseconds / 1000;
+          if (dt > 0) kmh = (segDist / dt * 3.6).clamp(0.0, 35.0);
+        }
+        if (kmh > maxSpd) maxSpd = kmh;
+        final rel = t.difference(first).inMilliseconds / 1000;
+        if (rel >= nextSample) {
+          speeds.add(double.parse(kmh.toStringAsFixed(2)));
+          hrSamples.add(h ?? 0);
+          nextSample += 5;
+        }
+        prevT = t;
+      }
     }
     if (first == null || last == null) continue;
     final sec = last.difference(first).inSeconds;
@@ -661,11 +692,13 @@ List<WorkoutSession> parseGpx(String text) {
         durationSec: sec,
         distanceKm: km,
         kcal: _estimateKcal(km, sec),
-        maxSpeed: 0,
+        maxSpeed: maxSpd,
         avgHr: hr.isEmpty
             ? null
             : (hr.reduce((a, b) => a + b) / hr.length).round(),
         maxHr: hr.isEmpty ? null : hr.reduce(max),
+        speedSamples: speeds,
+        hrSamples: hrSamples,
         source: 'GPX',
       ),
     );

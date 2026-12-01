@@ -1,9 +1,12 @@
+// Ekran aktywnego treningu: odliczanie, metryki na żywo, ranking FitShow, nadzór trenera AI i sterowanie.
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
+import '../ai_generator.dart';
 import '../l10n.dart';
 import '../models.dart';
+import '../ranking.dart';
 import '../state.dart';
 import '../track_view.dart';
 import '../widgets.dart';
@@ -183,7 +186,7 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
                     )
                   else ...const [
                     liveStats,
-                    SizedBox(height: 16),
+                    SizedBox(height: 14),
                     controls,
                   ],
                 ],
@@ -332,6 +335,43 @@ class _WorkoutHeader extends StatelessWidget {
                 ),
               ],
             ),
+        ] else if (wc.isAiSupervised) ...[
+          _AiCoachLiveBanner(wc: wc, compact: compact),
+        ] else if (wc.goal.type == GoalType.hrZone) ...[
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            decoration: BoxDecoration(
+              color: cs.surfaceContainerLow,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: cs.surfaceContainerHighest),
+            ),
+            child: Row(
+              children: [
+                const Icon(Icons.favorite, size: 15, color: Colors.redAccent),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    tx(
+                      'Okno tętna: ${wc.goal.label} · Auto-tempo aktywne',
+                      'HR window: ${wc.goal.label} · Auto-pace active',
+                    ),
+                    style: const TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                Text(
+                  '${wc.hr ?? '--'} bpm',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w800,
+                    color: cs.primary,
+                  ),
+                ),
+              ],
+            ),
+          ),
         ] else if (wc.progress != null) ...[
           LinearProgressIndicator(
             value: wc.progress,
@@ -347,6 +387,30 @@ class _WorkoutHeader extends StatelessWidget {
             style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
           ),
         ],
+        if (wc.pausedByHardware)
+          Container(
+            margin: const EdgeInsets.only(top: 8),
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: cs.tertiaryContainer,
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Row(
+              children: [
+                Icon(Icons.pan_tool_rounded, color: cs.onTertiaryContainer),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    tx(
+                      'Bieżnia została zatrzymana przyciskiem lub kluczem bezpieczeństwa. Naciśnij „Wznów”, aby kontynuować.',
+                      'Treadmill stopped via panel or safety key. Tap "Resume" to continue.',
+                    ),
+                    style: TextStyle(color: cs.onTertiaryContainer),
+                  ),
+                ),
+              ],
+            ),
+          ),
         if (wc.pausedByDisconnect || dev.reconnecting)
           Container(
             margin: const EdgeInsets.only(top: 8),
@@ -391,6 +455,160 @@ class _WorkoutHeader extends StatelessWidget {
   }
 }
 
+class _AiCoachLiveBanner extends StatelessWidget {
+  final WorkoutController wc;
+  final bool compact;
+  const _AiCoachLiveBanner({required this.wc, required this.compact});
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final modeColor = switch (wc.aiCoachMode) {
+      'push' => Colors.orangeAccent,
+      'recover' || 'cooldown' => Colors.tealAccent,
+      'warmup' => Colors.lightBlueAccent,
+      _ => cs.primary,
+    };
+
+    return Container(
+      padding: EdgeInsets.all(compact ? 8 : 10),
+      decoration: BoxDecoration(
+        color: cs.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: modeColor.withValues(alpha: 0.45)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.auto_awesome, size: 15, color: modeColor),
+              const SizedBox(width: 6),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(
+                  color: modeColor.withValues(alpha: 0.16),
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: Text(
+                  aiCoachModeLabel(wc.aiCoachMode),
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w800,
+                    color: modeColor,
+                  ),
+                ),
+              ),
+              if (wc.aiCoachOffline) ...[
+                const SizedBox(width: 6),
+                Text(
+                  tx('offline', 'offline'),
+                  style: TextStyle(fontSize: 10.5, color: cs.onSurfaceVariant),
+                ),
+              ],
+              const Spacer(),
+              if (wc.aiCoachBusy)
+                const SizedBox(
+                  width: 14,
+                  height: 14,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              else
+                Text(
+                  tx(
+                    'ocena za ${fmtDuration(wc.aiNextCheckInSec)}',
+                    'next ${fmtDuration(wc.aiNextCheckInSec)}',
+                  ),
+                  style: TextStyle(
+                    fontSize: 11,
+                    color: cs.onSurfaceVariant,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            wc.aiCoachMessage,
+            style: TextStyle(
+              fontSize: compact ? 12 : 13,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          if (!compact) ...[
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Expanded(
+                  child: LinearProgressIndicator(
+                    value: wc.progress ?? 0,
+                    minHeight: 5,
+                    borderRadius: BorderRadius.circular(3),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                InkWell(
+                  onTap: wc.toggleAiCoachAuto,
+                  borderRadius: BorderRadius.circular(8),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 4,
+                    ),
+                    decoration: BoxDecoration(
+                      color: wc.aiCoachAuto
+                          ? cs.primaryContainer
+                          : cs.surfaceContainerHighest,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Text(
+                      wc.aiCoachAuto
+                          ? tx('Auto-tempo', 'Auto-pace')
+                          : tx('Tylko rady', 'Advice only'),
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        color: wc.aiCoachAuto
+                            ? cs.onPrimaryContainer
+                            : cs.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                InkWell(
+                  onTap: wc.aiCoachBusy ? null : wc.triggerAiCheckNow,
+                  borderRadius: BorderRadius.circular(8),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 4,
+                    ),
+                    decoration: BoxDecoration(
+                      border: Border.all(
+                        color: cs.primary.withValues(alpha: 0.5),
+                      ),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Text(
+                      tx('Zapytaj AI', 'Ask AI'),
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        color: cs.primary,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
 class _LiveWorkoutStats extends StatefulWidget {
   const _LiveWorkoutStats();
 
@@ -405,7 +623,7 @@ class _LiveWorkoutStatsState extends State<_LiveWorkoutStats> {
   @override
   Widget build(BuildContext context) {
     final wc = context.watch<WorkoutController>();
-    final settings = context.read<SettingsStore>();
+    final settings = context.watch<SettingsStore>();
     final cs = Theme.of(context).colorScheme;
     final hr = wc.hr;
     final zone = settings.hrZone(hr);
@@ -414,7 +632,7 @@ class _LiveWorkoutStatsState extends State<_LiveWorkoutStats> {
         MediaQuery.orientationOf(context) == Orientation.landscape;
     final remainingTotal = wc.program != null
         ? wc.program!.totalSec - wc.elapsed
-        : (wc.goal.type == GoalType.time
+        : ((wc.goal.type == GoalType.time || wc.goal.type == GoalType.aiCoach)
               ? (wc.goal.value * 60).round() - wc.elapsed
               : null);
 
@@ -466,7 +684,14 @@ class _LiveWorkoutStatsState extends State<_LiveWorkoutStats> {
               ),
             ],
           ),
-          SizedBox(height: isLandscape ? 6 : 12),
+          if (wc.race.active && _activeDetail != MetricDetail.ranking) ...[
+            SizedBox(height: isLandscape ? 4 : 8),
+            LiveRankingBar(
+              race: wc.race,
+              onTap: () => setState(() => _activeDetail = MetricDetail.ranking),
+            ),
+          ],
+          SizedBox(height: isLandscape ? 6 : 10),
           if (_activeDetail != null)
             MetricDetailPanel(
               detail: _activeDetail!,
@@ -482,6 +707,9 @@ class _LiveWorkoutStatsState extends State<_LiveWorkoutStats> {
               maxHr: settings.maxHr,
               hrZone: zone,
               heightCm: settings.heightCm,
+              stepGoal: settings.stepGoal,
+              race: wc.race,
+              onSelectStepGoal: settings.setStepGoal,
               onClose: () => setState(() => _activeDetail = null),
             )
           else
@@ -597,7 +825,7 @@ class _Metrics extends StatelessWidget {
       _tap(
         MetricDetail.steps,
         MetricTile(
-          label: tx('Kroki · rytm', 'Steps · spm'),
+          label: tx('Kroki · cele', 'Steps · goals'),
           value: fmtSteps(wc.steps.round(), estimated: wc.stepsEstimated),
           icon: Icons.directions_walk,
         ),

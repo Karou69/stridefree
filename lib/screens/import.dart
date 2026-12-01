@@ -1,3 +1,4 @@
+// Ekran importu (Strava, Apple Health, TCX, GPX, CSV, plan ze schowka AI) i kopii zapasowej.
 import 'dart:convert';
 import 'dart:io' show File;
 import 'dart:isolate';
@@ -163,7 +164,11 @@ WorkoutProgram? _parseAiPlanText(String raw) {
         : '0';
     final incline = double.tryParse(incStr) ?? 0.0;
 
-    if (sec != null && sec >= 10 && speed != null && speed >= 1.0 && speed <= 25.0) {
+    if (sec != null &&
+        sec >= 10 &&
+        speed != null &&
+        speed >= 1.0 &&
+        speed <= 25.0) {
       segments.add(
         Segment(
           durationSec: sec.clamp(10, 7200),
@@ -181,22 +186,6 @@ WorkoutProgram? _parseAiPlanText(String raw) {
     description: desc,
     segments: segments,
   );
-}
-
-String _plWorkoutsWord(int n) {
-  if (n == 1) return 'trening';
-  final m10 = n % 10;
-  final m100 = n % 100;
-  if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) return 'treningi';
-  return 'treningów';
-}
-
-String _plProgramsWord(int n) {
-  if (n == 1) return 'własny program';
-  final m10 = n % 10;
-  final m100 = n % 100;
-  if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) return 'własne programy';
-  return 'własnych programów';
 }
 
 class ImportScreen extends StatefulWidget {
@@ -245,7 +234,7 @@ class _ImportScreenState extends State<ImportScreen> {
     context.read<ProgramStore>().upsert(program);
     _snack(
       tx(
-        'Dodano „${program.name}” (${program.segments.length} etapów) do zakładki Programy!',
+        'Dodano „${program.name}” (${program.segments.length} ${plPlural(program.segments.length, 'etap', 'etapy', 'etapów')}) do zakładki Programy!',
         'Added "${program.name}" (${program.segments.length} segments) to Programs!',
       ),
     );
@@ -329,7 +318,7 @@ class _ImportScreenState extends State<ImportScreen> {
                 children: [
                   Text(
                     tx(
-                      '${chosen.length} ${_plWorkoutsWord(chosen.length)} · ${km.toStringAsFixed(1)} km'
+                      '${chosen.length} ${plPlural(chosen.length, 'trening', 'treningi', 'treningów')} · ${km.toStringAsFixed(1)} km'
                           '${dates.isEmpty ? '' : '\n${d(dates.first)} – ${d(dates.last)}'}',
                       '${chosen.length} runs/walks · ${km.toStringAsFixed(1)} km'
                           '${dates.isEmpty ? '' : '\n${d(dates.first)} – ${d(dates.last)}'}',
@@ -338,7 +327,7 @@ class _ImportScreenState extends State<ImportScreen> {
                   if (programs.isNotEmpty)
                     Text(
                       tx(
-                        '${programs.length} ${_plProgramsWord(programs.length)}',
+                        '${programs.length} ${plPlural(programs.length, 'własny program', 'własne programy', 'własnych programów')}',
                         '${programs.length} custom ${programs.length == 1 ? 'program' : 'programs'}',
                       ),
                     ),
@@ -415,9 +404,11 @@ class _ImportScreenState extends State<ImportScreen> {
     final skipped = chosen.length - added;
     _snack(
       tx(
-        'Dodano: $added ${_plWorkoutsWord(added)}${pAdded > 0 ? ', $pAdded ${_plProgramsWord(pAdded)}' : ''}'
+        'Dodano: $added ${plPlural(added, 'trening', 'treningi', 'treningów')}'
+            '${pAdded > 0 ? ', $pAdded ${plPlural(pAdded, 'własny program', 'własne programy', 'własnych programów')}' : ''}'
             '${skipped > 0 ? ' (pominięto duplikaty: $skipped)' : ''}.',
-        '$added ${added == 1 ? 'workout' : 'workouts'}${pAdded > 0 ? ', $pAdded ${pAdded == 1 ? 'program' : 'programs'}' : ''} added'
+        '$added ${added == 1 ? 'workout' : 'workouts'}'
+            '${pAdded > 0 ? ', $pAdded ${pAdded == 1 ? 'program' : 'programs'}' : ''} added'
             '${skipped > 0 ? ' ($skipped duplicates skipped)' : ''}.',
       ),
     );

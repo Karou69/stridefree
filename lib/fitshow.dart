@@ -132,6 +132,7 @@ class FitShowTreadmill extends Treadmill {
   double _targetIncline = 0;
   bool _pendingTarget = false;
   bool _resumingFromPause = false;
+  bool _wasRunning = false;
 
   FitShowTreadmill._(this.device, this.speedFactor);
 
@@ -251,7 +252,9 @@ class FitShowTreadmill extends Treadmill {
     _writeLock = _writeLock.then((_) async {
       try {
         if (!_disposed) {
-          await _tx.write(rawFrame, withoutResponse: _withoutResponse);
+          await _tx
+              .write(rawFrame, withoutResponse: _withoutResponse)
+              .timeout(const Duration(seconds: 3));
         }
       } catch (e) {
         debugPrint('FitShow write error: $e');
@@ -271,7 +274,9 @@ class FitShowTreadmill extends Treadmill {
       try {
         while (_queue.isNotEmpty && !_disposed) {
           final frame = fsFrame(_queue.removeFirst());
-          await _tx.write(frame, withoutResponse: _withoutResponse);
+          await _tx
+              .write(frame, withoutResponse: _withoutResponse)
+              .timeout(const Duration(seconds: 3));
         }
       } catch (e) {
         debugPrint('FitShow write error: $e');
@@ -298,28 +303,44 @@ class FitShowTreadmill extends Treadmill {
     if (_disposed || raw.isEmpty) return;
     _rxBuffer.addAll(raw);
 
-    if (_rxBuffer.length > 128) {
-      _rxBuffer.clear();
-      return;
+    if (_rxBuffer.length > 256) {
+      _rxBuffer.removeRange(0, _rxBuffer.length - 128);
     }
 
     var offset = 0;
-    final len = _rxBuffer.length;
-    while (offset < len) {
+    while (offset < _rxBuffer.length) {
       final startIdx = _rxBuffer.indexOf(0x02, offset);
       if (startIdx == -1) {
         _rxBuffer.clear();
         return;
       }
-      offset = startIdx;
 
-      final endIdx = _rxBuffer.indexOf(0x03, offset + 1);
-      if (endIdx == -1) {
-        break;
+      // Bajt 0x03 może wystąpić wewnątrz ładunku (np. fsStateRunning == 0x03),
+      // dlatego weryfikujemy każdego kandydata na koniec ramki przez XOR.
+      var matched = false;
+      var searchFrom = startIdx + 3;
+      while (searchFrom < _rxBuffer.length) {
+        final endIdx = _rxBuffer.indexOf(0x03, searchFrom);
+        if (endIdx == -1 || endIdx - startIdx + 1 > 48) break;
+
+        final payload = fsUnframe(_rxBuffer.sublist(startIdx, endIdx + 1));
+        if (payload != null) {
+          _onPayload(payload);
+          offset = endIdx + 1;
+          matched = true;
+          break;
+        }
+        searchFrom = endIdx + 1;
       }
 
-      _onPacket(_rxBuffer.sublist(offset, endIdx + 1));
-      offset = endIdx + 1;
+      if (!matched) {
+        if (_rxBuffer.length - startIdx > 48) {
+          offset = startIdx + 1;
+          continue;
+        }
+        offset = startIdx;
+        break;
+      }
     }
 
     if (offset >= _rxBuffer.length) {
@@ -329,10 +350,8 @@ class FitShowTreadmill extends Treadmill {
     }
   }
 
-  void _onPacket(List<int> raw) {
-    if (_disposed) return;
-    final p = fsUnframe(raw);
-    if (p == null || p.length < 2) return;
+  void _onPayload(List<int> p) {
+    if (_disposed || p.length < 2) return;
 
     if (p[0] == fsInfo) {
       if (p[1] == fsInfoSpeed && p.length >= 4) {
@@ -361,18 +380,19 @@ class FitShowTreadmill extends Treadmill {
       _sendTarget();
     }
 
-    final bool? hwPaused;
+    bool? hwPaused;
     if (state == fsStateRunning) {
+      _wasRunning = true;
       hwPaused = false;
-    } else if (state == fsStatePaused ||
-        state == fsStateEnd ||
-        state == fsStateNormal ||
-        state == fsStateStopping ||
-        state == fsStateSafety ||
-        state == fsStateError) {
+    } else if (_wasRunning &&
+        (state == fsStatePaused ||
+            state == fsStateEnd ||
+            state == fsStateNormal ||
+            state == fsStateStopping ||
+            state == fsStateSafety ||
+            state == fsStateError)) {
+      _wasRunning = false;
       hwPaused = true;
-    } else {
-      hwPaused = null;
     }
 
     if (!_data.isClosed) {
@@ -380,6 +400,7 @@ class FitShowTreadmill extends Treadmill {
         TreadmillData(
           speedKmh: st.speedKmh,
           inclinePct: st.incline,
+          kcal: st.kcal > 0 ? st.kcal : null,
           heartRate: st.heartRate > 0 ? st.heartRate : null,
           elapsedS: st.elapsedS,
           steps: st.steps > 0 ? st.steps : null,
@@ -419,12 +440,14 @@ class FitShowTreadmill extends Treadmill {
   @override
   Future<void> pause() async {
     _resumingFromPause = false;
+    _wasRunning = false;
     _send([fsControl, fsCtrlPause]);
   }
 
   @override
   Future<void> stop() async {
     _resumingFromPause = false;
+    _wasRunning = false;
     _pendingTarget = false;
     _targetSpeed = 0;
     _targetIncline = 0;
@@ -457,6 +480,7 @@ class FitShowTreadmill extends Treadmill {
     if (_disposed) return;
     _disposed = true;
     _resumingFromPause = false;
+    _wasRunning = false;
     _pollTimer?.cancel();
     _queue.clear();
     _rxBuffer.clear();

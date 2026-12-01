@@ -25,17 +25,23 @@ Future<void> main() async {
 
   final settings = SettingsStore()..applyLanguage();
   final history = HistoryStore();
+  final programs = ProgramStore();
   final devices = DeviceManager();
-  final workout = WorkoutController(devices, settings, history);
+  final workout = WorkoutController(
+    devices,
+    settings,
+    history,
+    programs: programs,
+  );
 
   runApp(
     MultiProvider(
       providers: [
         ChangeNotifierProvider.value(value: settings),
         ChangeNotifierProvider.value(value: history),
+        ChangeNotifierProvider.value(value: programs),
         ChangeNotifierProvider.value(value: devices),
         ChangeNotifierProvider.value(value: workout),
-        ChangeNotifierProvider(create: (_) => ProgramStore()),
       ],
       child: const StrideFreeApp(),
     ),
@@ -120,6 +126,7 @@ class RootNav extends StatefulWidget {
 }
 
 class _RootNavState extends State<RootNav> {
+  // Static zachowuje aktywną zakładkę przy zmianie języka (MaterialApp ValueKey(lang))
   static int index = 0;
 
   @override

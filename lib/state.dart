@@ -1,7 +1,8 @@
-// Stan aplikacji: ustawienia, programy, historia, urządzenia i aktywny trening.
+// Stan aplikacji: ustawienia, programy, historia, chmura, urządzenia, ranking i trening (w tym nadzór AI).
 import 'dart:async';
 import 'dart:convert';
 import 'dart:isolate';
+import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -10,10 +11,14 @@ import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
+import 'ai_generator.dart';
 import 'background.dart';
 import 'devices.dart';
+import 'github_sync.dart';
+import 'hr_processor.dart';
 import 'l10n.dart';
 import 'models.dart';
+import 'ranking.dart';
 
 late SharedPreferences prefs;
 
@@ -31,15 +36,56 @@ class SettingsStore extends ChangeNotifier {
   double speedLimit = prefs.getDouble('speedLimit') ?? 16;
   double speedStep = prefs.getDouble('speedStep') ?? 0.5;
   double weeklyGoalKm = prefs.getDouble('weeklyGoal') ?? 20;
+  int stepGoal = prefs.getInt('stepGoal') ?? 10000;
   bool fitshowMiles = prefs.getBool('fsMiles') ?? false;
   bool preferFitShow = prefs.getBool('fsPrefer') ?? false;
   bool showHeartRate = prefs.getBool('showHr') ?? true;
   bool smoothSpeedRamp = prefs.getBool('smoothRamp') ?? true;
+  bool naturalSpeedVariation = prefs.getBool('natVar') ?? true;
+
+  // Ranking / Wyścig na żywo
+  String runnerName = prefs.getString('runnerName') ?? '';
+  bool rankingEnabled = prefs.getBool('rankEnabled') ?? true;
+  RaceDifficulty raceDifficulty =
+      RaceDifficulty.values[(prefs.getInt('rankDiff') ?? 0).clamp(
+        0,
+        RaceDifficulty.values.length - 1,
+      )];
+  int racePackSize = (prefs.getInt('rankPack') ?? 20).clamp(6, 50);
+  bool rankingIncludeGhosts = prefs.getBool('rankGhosts') ?? true;
 
   String aiProvider = prefs.getString('aiProv') ?? 'gemini';
   String aiApiKey = prefs.getString('aiKey') ?? '';
   String aiModel = prefs.getString('aiModel') ?? '';
   String aiBaseUrl = prefs.getString('aiUrl') ?? '';
+
+  String ghRepo = prefs.getString('ghRepo') ?? '';
+  String ghToken = prefs.getString('ghToken') ?? '';
+  bool ghAutoSync = prefs.getBool('ghAuto') ?? false;
+  String ghLastSync = prefs.getString('ghLast') ?? '';
+
+  void setRanking({
+    String? name,
+    bool? enabled,
+    RaceDifficulty? difficulty,
+    int? packSize,
+    bool? includeGhosts,
+  }) {
+    if (name != null) prefs.setString('runnerName', runnerName = name);
+    if (enabled != null) prefs.setBool('rankEnabled', rankingEnabled = enabled);
+    if (difficulty != null) {
+      raceDifficulty = difficulty;
+      prefs.setInt('rankDiff', difficulty.index);
+    }
+    if (packSize != null) {
+      racePackSize = packSize.clamp(6, 50);
+      prefs.setInt('rankPack', racePackSize);
+    }
+    if (includeGhosts != null) {
+      prefs.setBool('rankGhosts', rankingIncludeGhosts = includeGhosts);
+    }
+    notifyListeners();
+  }
 
   void setAi({
     String? provider,
@@ -54,13 +100,34 @@ class SettingsStore extends ChangeNotifier {
     notifyListeners();
   }
 
+  void setGitHub({
+    String? repo,
+    String? token,
+    bool? autoSync,
+    String? lastSync,
+  }) {
+    if (repo != null) prefs.setString('ghRepo', ghRepo = repo);
+    if (token != null) prefs.setString('ghToken', ghToken = token);
+    if (autoSync != null) prefs.setBool('ghAuto', ghAutoSync = autoSync);
+    if (lastSync != null) prefs.setString('ghLast', ghLastSync = lastSync);
+    notifyListeners();
+  }
+
+  void setStepGoal(int v) {
+    prefs.setInt('stepGoal', stepGoal = v.clamp(1000, 50000));
+    notifyListeners();
+  }
+
   void setShowHeartRate(bool v) {
     prefs.setBool('showHr', showHeartRate = v);
     notifyListeners();
   }
 
-  void setSmoothRamp(bool v) {
-    prefs.setBool('smoothRamp', smoothSpeedRamp = v);
+  void setNaturalSpeed({bool? ramp, bool? variation}) {
+    if (ramp != null) prefs.setBool('smoothRamp', smoothSpeedRamp = ramp);
+    if (variation != null) {
+      prefs.setBool('natVar', naturalSpeedVariation = variation);
+    }
     notifyListeners();
   }
 
@@ -108,7 +175,7 @@ class SettingsStore extends ChangeNotifier {
     notifyListeners();
   }
 
-  int get maxHr => 220 - age;
+  int get maxHr => (220 - age).clamp(110, 220);
 
   Map<String, dynamic> toJson() => {
     'weight': weightKg,
@@ -117,15 +184,38 @@ class SettingsStore extends ChangeNotifier {
     'speedLimit': speedLimit,
     'speedStep': speedStep,
     'weeklyGoal': weeklyGoalKm,
+    'stepGoal': stepGoal,
     'manIncEnabled': manualInclineEnabled,
     'manIncPct': manualInclinePct,
     'smoothRamp': smoothSpeedRamp,
+    'natVar': naturalSpeedVariation,
+    'runnerName': runnerName,
+    'rankEnabled': rankingEnabled,
+    'rankDiff': raceDifficulty.index,
+    'rankPack': racePackSize,
+    'rankGhosts': rankingIncludeGhosts,
   };
 
   void restore(Map<String, dynamic> j) {
     double? d(String k) => (j[k] as num?)?.toDouble();
     setManualIncline(enabled: j['manIncEnabled'] as bool?, pct: d('manIncPct'));
-    if (j['smoothRamp'] is bool) setSmoothRamp(j['smoothRamp'] as bool);
+    setNaturalSpeed(
+      ramp: j['smoothRamp'] as bool?,
+      variation: j['natVar'] as bool?,
+    );
+    if (j['stepGoal'] is num) setStepGoal((j['stepGoal'] as num).toInt());
+    setRanking(
+      name: j['runnerName'] as String?,
+      enabled: j['rankEnabled'] as bool?,
+      difficulty: j['rankDiff'] is num
+          ? RaceDifficulty.values[(j['rankDiff'] as num).toInt().clamp(
+              0,
+              RaceDifficulty.values.length - 1,
+            )]
+          : null,
+      packSize: (j['rankPack'] as num?)?.toInt(),
+      includeGhosts: j['rankGhosts'] as bool?,
+    );
     update(
       weight: d('weight'),
       height: d('height'),
@@ -218,6 +308,9 @@ class ProgramStore extends ChangeNotifier {
 class HistoryStore extends ChangeNotifier {
   final List<WorkoutSession> sessions = [];
 
+  int _revision = 0;
+  int get revision => _revision;
+
   bool _aggDirty = true;
   double _totalKm = 0;
   double _totalKcal = 0;
@@ -243,6 +336,7 @@ class HistoryStore extends ChangeNotifier {
   }
 
   void _invalidate() {
+    _revision++;
     _aggDirty = true;
     _weekKmCache = null;
   }
@@ -283,6 +377,13 @@ class HistoryStore extends ChangeNotifier {
     _save();
   }
 
+  void updateSession(WorkoutSession updated) {
+    final idx = sessions.indexWhere((s) => s.id == updated.id);
+    if (idx < 0) return;
+    sessions[idx] = updated;
+    _save();
+  }
+
   void remove(String id) {
     sessions.removeWhere((s) => s.id == id);
     _save();
@@ -292,33 +393,51 @@ class HistoryStore extends ChangeNotifier {
       DateTime.utc(t.year, t.month, t.day).millisecondsSinceEpoch ~/ 86400000;
 
   int importMany(Iterable<WorkoutSession> incoming) {
-    final byDay = <int, List<WorkoutSession>>{};
-    for (final s in sessions) {
-      (byDay[_dayBucket(s.start)] ??= []).add(s);
+    final byDay = <int, List<int>>{};
+    for (var i = 0; i < sessions.length; i++) {
+      (byDay[_dayBucket(sessions[i].start)] ??= []).add(i);
     }
 
     var added = 0;
+    var enriched = false;
     for (final s in incoming) {
       final b = _dayBucket(s.start);
-      var dup = false;
-      for (var d = b - 1; d <= b + 1 && !dup; d++) {
-        final list = byDay[d];
-        if (list == null) continue;
-        for (final e in list) {
+      int? dupIdx;
+      for (var d = b - 1; d <= b + 1 && dupIdx == null; d++) {
+        final indices = byDay[d];
+        if (indices == null) continue;
+        for (final idx in indices) {
+          final e = sessions[idx];
           if (e.start.difference(s.start).inSeconds.abs() < 120 &&
               (e.durationSec - s.durationSec).abs() < 120) {
-            dup = true;
+            dupIdx = idx;
             break;
           }
         }
       }
-      if (dup) continue;
+      if (dupIdx != null) {
+        final cur = sessions[dupIdx];
+        if ((cur.aiSummary == null && s.aiSummary != null) ||
+            (cur.rankPlace == null && s.rankPlace != null) ||
+            (!cur.aiCoached && s.aiCoached)) {
+          sessions[dupIdx] = cur.copyWith(
+            aiSummary: cur.aiSummary ?? s.aiSummary,
+            rankPlace: cur.rankPlace ?? s.rankPlace,
+            rankTotal: cur.rankTotal ?? s.rankTotal,
+            aiCoached: cur.aiCoached || s.aiCoached,
+          );
+          enriched = true;
+        }
+        continue;
+      }
       sessions.add(s);
-      (byDay[b] ??= []).add(s);
+      (byDay[b] ??= []).add(sessions.length - 1);
       added++;
     }
     if (added > 0) {
       sessions.sort((a, b) => b.start.compareTo(a.start));
+      _save();
+    } else if (enriched) {
       _save();
     }
     return added;
@@ -412,12 +531,36 @@ class HistoryStore extends ChangeNotifier {
   }
 }
 
+Future<GitHubSyncResult> runCloudSync(
+  SettingsStore settings,
+  HistoryStore history,
+  ProgramStore programs, {
+  bool push = true,
+}) async {
+  final res = await syncWithGitHub(
+    repo: settings.ghRepo,
+    token: settings.ghToken,
+    localSessions: history.sessions,
+    localPrograms: programs.custom,
+    localSettings: settings.toJson(),
+    onMergeSessions: history.importMany,
+    onMergePrograms: programs.importMany,
+    push: push,
+  );
+  final now = DateTime.now();
+  final stamp =
+      '${now.day}.${now.month.toString().padLeft(2, '0')} ${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}';
+  settings.setGitHub(lastSync: stamp);
+  return res;
+}
+
 // ---------------------------------------------------------------------------
 class DeviceManager extends ChangeNotifier {
   Treadmill? treadmill;
   HeartRateMonitor? hrm;
   TreadmillData last = const TreadmillData();
   int? strapHr;
+  int? hrmBattery;
   String? error;
   bool busy = false;
 
@@ -426,10 +569,11 @@ class DeviceManager extends ChangeNotifier {
   Future<Treadmill> Function()? _lastMake;
   BluetoothDevice? _lastDevice;
 
+  final _hrProcessor = HrProcessor();
   final _dataCtrl = StreamController<TreadmillData>.broadcast();
   Stream<TreadmillData> get data => _dataCtrl.stream;
 
-  StreamSubscription? _dataSub, _connSub, _hrSub;
+  StreamSubscription? _dataSub, _connSub, _hrSub, _batSub, _hrConnSub;
 
   bool get connected => treadmill != null;
   int? get heartRate => strapHr ?? last.heartRate;
@@ -543,13 +687,26 @@ class DeviceManager extends ChangeNotifier {
     notifyListeners();
     try {
       await disconnectHrm();
+      _hrProcessor.reset();
       final m = await HeartRateMonitor.connect(d);
       hrm = m;
-      _hrSub = m.heartRate.listen((v) {
-        final next = v > 0 ? v : null;
+      hrmBattery = m.batteryPct;
+      _hrSub = m.samples.listen((sample) {
+        final next = _hrProcessor.process(sample);
         if (next != strapHr) {
           strapHr = next;
           notifyListeners();
+        }
+      });
+      _batSub = m.battery.listen((b) {
+        if (b != hrmBattery) {
+          hrmBattery = b;
+          notifyListeners();
+        }
+      });
+      _hrConnSub = m.connection.listen((connected) {
+        if (!connected && hrm == m) {
+          unawaited(disconnectHrm());
         }
       });
     } catch (e) {
@@ -560,10 +717,16 @@ class DeviceManager extends ChangeNotifier {
   }
 
   Future<void> disconnectHrm() async {
-    await _hrSub?.cancel();
-    await hrm?.disconnect();
+    final m = hrm;
     hrm = null;
     strapHr = null;
+    hrmBattery = null;
+    await _hrSub?.cancel();
+    await _batSub?.cancel();
+    await _hrConnSub?.cancel();
+    _hrSub = _batSub = _hrConnSub = null;
+    _hrProcessor.reset();
+    await m?.disconnect();
     notifyListeners();
   }
 
@@ -572,6 +735,8 @@ class DeviceManager extends ChangeNotifier {
     _dataSub?.cancel();
     _connSub?.cancel();
     _hrSub?.cancel();
+    _batSub?.cancel();
+    _hrConnSub?.cancel();
     _dataCtrl.close();
     super.dispose();
   }
@@ -586,9 +751,18 @@ class WorkoutController extends ChangeNotifier {
   final DeviceManager dev;
   final SettingsStore settings;
   final HistoryStore history;
+  final ProgramStore? programs;
   late final AppLifecycleListener _lifecycle;
+  final _rnd = Random();
 
-  WorkoutController(this.dev, this.settings, this.history) {
+  final LiveRaceEngine race = LiveRaceEngine();
+
+  WorkoutController(
+    this.dev,
+    this.settings,
+    this.history, {
+    this.programs,
+  }) {
     _lifecycle = AppLifecycleListener(
       onHide: _autosave,
       onPause: _autosave,
@@ -598,6 +772,7 @@ class WorkoutController extends ChangeNotifier {
 
   RunState state = RunState.idle;
   int countdown = 0;
+  int _runSeq = 0;
   WorkoutProgram? program;
   Goal goal = Goal.none;
   List<int> _segmentEnds = const [];
@@ -618,15 +793,33 @@ class WorkoutController extends ChangeNotifier {
 
   double _commandedSpeed = 0;
   double _lastSentSpeed = -1;
+  double _variationOffset = 0;
+  int _nextVariationIn = 10;
   bool _waitingResumeRamp = false;
   DateTime? _resumeWaitUntil;
 
-  // Wykrywanie sprzętowej pauzy z bieżni / pilota
-  bool _beltMovedSinceStart = false;
-  double _zeroSpeedSec = 0;
-  bool _pausedByHardware = false;
+  int _nextHrAdjustAt = 45;
+  int _manualSpeedHoldUntil = 0;
+  bool _usedExternalBand = false;
 
   bool pausedByDisconnect = false;
+  bool pausedByHardware = false;
+
+  // Nadzór AI na żywo
+  String aiCoachMessage = '';
+  String aiCoachMode = 'warmup';
+  bool aiCoachAuto = true;
+  bool aiCoachBusy = false;
+  bool aiCoachOffline = false;
+  final List<String> aiCoachLog = [];
+  int _nextAiCheckAt = 0;
+  bool _aiCheckInFlight = false;
+  String? _userManualNote;
+  String? _cachedAiContext;
+  int _lastSafetyHrTriggerAt = -99;
+  int? _hrSamplePrev;
+  int _hrTrendAt = 0;
+  int _hrTrendBpmPerMin = 0;
 
   Timer? _timer;
   StreamSubscription? _dataSub;
@@ -653,6 +846,9 @@ class WorkoutController extends ChangeNotifier {
       settings.manualIncline ?? dev.last.inclinePct ?? targetIncline;
   int? get hr => dev.heartRate;
   bool get active => state != RunState.idle;
+  bool get isAiSupervised => goal.type == GoalType.aiCoach;
+  int get aiNextCheckInSec =>
+      isAiSupervised ? (_nextAiCheckAt - elapsed).clamp(0, 600) : 0;
 
   double? get paceMinPerKm => speed < 0.5 ? null : 60 / speed;
 
@@ -685,8 +881,11 @@ class WorkoutController extends ChangeNotifier {
       return (elapsed / _segmentEnds.last).clamp(0, 1);
     }
     return switch (goal.type) {
-      GoalType.none => null,
-      GoalType.time => (elapsed / (goal.value * 60)).clamp(0, 1),
+      GoalType.none || GoalType.hrZone => null,
+      GoalType.time || GoalType.aiCoach => (elapsed / (goal.value * 60)).clamp(
+        0,
+        1,
+      ),
       GoalType.distance => (distanceM / 1000 / goal.value).clamp(0, 1),
       GoalType.calories => (kcal / goal.value).clamp(0, 1),
     };
@@ -696,11 +895,17 @@ class WorkoutController extends ChangeNotifier {
       program?.name ??
       (goal.type == GoalType.none
           ? tx('Swobodny bieg', 'Free Run')
+          : goal.type == GoalType.hrZone
+          ? '${tx('Strefa tętna', 'HR Zone')}: ${goal.label}'
+          : goal.type == GoalType.aiCoach
+          ? goal.label
           : '${tx('Cel', 'Goal')}: ${goal.label}');
 
   Future<void> begin({WorkoutProgram? program, Goal goal = Goal.none}) async {
     final t = dev.treadmill;
     if (t == null || active) return;
+    _runSeq++;
+    final seq = _runSeq;
     this.program = program;
     this.goal = goal;
     if (program != null) {
@@ -718,12 +923,12 @@ class WorkoutController extends ChangeNotifier {
     notifyListeners();
     unawaited(t.start());
     _timer = Timer.periodic(const Duration(seconds: 1), (_) async {
-      if (state != RunState.countdown) return;
+      if (seq != _runSeq || state != RunState.countdown) return;
       countdown--;
       HapticFeedback.mediumImpact();
       if (countdown <= 0) {
         _timer?.cancel();
-        await _startRunning();
+        await _startRunning(seq);
       }
       notifyListeners();
     });
@@ -740,11 +945,13 @@ class WorkoutController extends ChangeNotifier {
     targetIncline = 0;
     _commandedSpeed = 0;
     _lastSentSpeed = -1;
+    _variationOffset = 0;
+    _nextVariationIn = 10;
     _waitingResumeRamp = false;
     _resumeWaitUntil = null;
-    _beltMovedSinceStart = false;
-    _zeroSpeedSec = 0;
-    _pausedByHardware = false;
+    _nextHrAdjustAt = 45;
+    _manualSpeedHoldUntil = 0;
+    _usedExternalBand = dev.hrm != null;
     segmentIndex = -1;
     speedSamples.clear();
     hrSamples.clear();
@@ -764,12 +971,30 @@ class WorkoutController extends ChangeNotifier {
     _nextSampleAt = 5;
     _lastSavedAt = 0;
     pausedByDisconnect = false;
+    pausedByHardware = false;
+
+    aiCoachMessage = '';
+    aiCoachMode = 'warmup';
+    aiCoachAuto = true;
+    aiCoachBusy = false;
+    aiCoachOffline = false;
+    aiCoachLog.clear();
+    _nextAiCheckAt = 0;
+    _aiCheckInFlight = false;
+    _userManualNote = null;
+    _cachedAiContext = null;
+    _lastSafetyHrTriggerAt = -99;
+    _hrSamplePrev = null;
+    _hrTrendAt = 0;
+    _hrTrendBpmPerMin = 0;
+
+    race.reset();
   }
 
-  Future<void> _startRunning() async {
+  Future<void> _startRunning(int seq) async {
     final t = dev.treadmill;
-    if (t == null) {
-      finish();
+    if (t == null || seq != _runSeq || state != RunState.countdown) {
+      if (t == null) finish();
       return;
     }
     _startTime = DateTime.now();
@@ -779,25 +1004,47 @@ class WorkoutController extends ChangeNotifier {
     state = RunState.running;
     dev.keepAlive = true;
 
-    _beltMovedSinceStart = false;
-    _zeroSpeedSec = 0;
-    _pausedByHardware = false;
-
     final minS = t.minSpeed;
     _commandedSpeed = (dev.last.speedKmh ?? minS).clamp(minS, t.maxSpeed);
     _lastSentSpeed = -1;
+    _variationOffset = 0;
+    _nextVariationIn = 8 + _rnd.nextInt(6);
 
     WorkoutBackground.start(title, tx('Trening rozpoczęty', 'Workout started'));
     if (program != null) {
       _applySegment(0);
+    } else if (goal.type == GoalType.hrZone) {
+      await setSpeed(4.5, fromAutoCtrl: true);
+    } else if (goal.type == GoalType.aiCoach) {
+      await setSpeed(4.2, fromAutoCtrl: true);
+      aiCoachMode = 'warmup';
+      aiCoachMessage = tx(
+        'Trener AI gotowy — spokojna rozgrzewka, pierwsza ocena za kilka sekund.',
+        'AI Coach ready — easy warm-up, first check-in shortly.',
+      );
+      aiCoachLog.add('00:00 · $aiCoachMessage');
+      _nextAiCheckAt = 12;
     } else {
-      await setSpeed(3.0);
+      await setSpeed(3.0, fromAutoCtrl: true);
     }
+    if (seq != _runSeq || state != RunState.running) return;
+
+    if (settings.rankingEnabled) {
+      race.start(
+        userName: settings.runnerName,
+        difficulty: settings.raceDifficulty,
+        packSize: settings.racePackSize,
+        history: history.sessions,
+        initialSpeedKmh: targetSpeed > 0 ? targetSpeed : 6.0,
+        includeGhosts: settings.rankingIncludeGhosts,
+      );
+    }
+
     if (settings.smoothSpeedRamp) {
       _stepSpeed(1.0);
     }
     _dataSub = dev.data.listen(_onData);
-    _timer = Timer.periodic(const Duration(seconds: 1), (_) => _tick());
+    _timer = Timer.periodic(const Duration(seconds: 1), (_) => _tick(seq));
     notifyListeners();
   }
 
@@ -807,30 +1054,15 @@ class WorkoutController extends ChangeNotifier {
         ? 0.0
         : now.difference(_lastDataAt!).inMilliseconds / 1000;
     _lastDataAt = now;
-
-    // Auto-wznowienie, jeśli użytkownik wznowił bieg pilotem na bieżni
-    if (state == RunState.paused && _pausedByHardware && !pausedByDisconnect) {
-      final beltStarted = (d.speedKmh ?? 0) >= 0.5;
-      final hwResumed = d.hardwarePaused == false;
-      if (beltStarted || hwResumed) {
-        _resumeFromHardware();
-      }
-    }
-
-    if (state == RunState.running) {
-      if ((d.speedKmh ?? 0) >= 0.5 || d.hardwarePaused == false) {
-        _beltMovedSinceStart = true;
-      }
-      if (_beltMovedSinceStart &&
-          !_waitingResumeRamp &&
-          d.hardwarePaused == true &&
-          (d.speedKmh ?? speed) < 0.5) {
-        _pauseFromHardware();
-        return;
-      }
-    }
-
     final counting = state == RunState.running || pausedByDisconnect;
+
+    if (state == RunState.running &&
+        d.hardwarePaused == true &&
+        elapsed >= 3 &&
+        !_waitingResumeRamp) {
+      _pauseFromHardware();
+      return;
+    }
 
     if (state == RunState.running && sinceData > _gapThreshold) {
       final e = d.elapsedS;
@@ -852,7 +1084,7 @@ class WorkoutController extends ChangeNotifier {
         final maxDelta = 7 * (sinceData < 1 ? 1 : sinceData) + 100;
         if (delta >= 0 && delta <= maxDelta) {
           distanceM += delta;
-          elevationM += delta * (incline / 100);
+          if (incline > 0) elevationM += delta * (incline / 100);
           _usingDeviceDist = true;
         }
       }
@@ -871,8 +1103,6 @@ class WorkoutController extends ChangeNotifier {
     }
   }
 
-  bool get stepsEstimated => !_usingDeviceSteps;
-
   void _pauseFromHardware() {
     if (state != RunState.running) return;
     _waitingResumeRamp = false;
@@ -880,44 +1110,29 @@ class WorkoutController extends ChangeNotifier {
     _pauseClock();
     state = RunState.paused;
     pausedByDisconnect = false;
-    _pausedByHardware = true;
-    _zeroSpeedSec = 0;
+    pausedByHardware = true;
     _lastDeviceDist = null;
     _lastDeviceSteps = null;
     _autosave();
+    HapticFeedback.heavyImpact();
     WorkoutBackground.update(
       title,
-      '${tx('Wstrzymano', 'Paused')} · ${fmtDuration(elapsed)}',
+      '${tx('Zatrzymano na bieżni', 'Stopped on treadmill')} · ${fmtDuration(elapsed)}',
     );
-    HapticFeedback.heavyImpact();
     notifyListeners();
   }
 
-  void _resumeFromHardware() {
-    if (state != RunState.paused || !_pausedByHardware) return;
-    _pausedByHardware = false;
-    _beltMovedSinceStart = true;
-    _zeroSpeedSec = 0;
-    _pendingGap = 0;
-    _lastDataAt = DateTime.now();
-    _lastDeviceElapsed = null;
-    _resumeClock();
-    state = RunState.running;
-    _waitingResumeRamp = true;
-    _resumeWaitUntil = DateTime.now().add(const Duration(milliseconds: 3500));
-    _commandedSpeed = speed >= 0.5 ? speed : (dev.treadmill?.minSpeed ?? 1.0);
-    _lastSentSpeed = -1;
-    notifyListeners();
-  }
+  bool get stepsEstimated => !_usingDeviceSteps;
 
-  void _tick() {
-    if (state != RunState.running) return;
+  void _tick(int seq) {
+    if (seq != _runSeq || state != RunState.running) return;
 
     if (dev.treadmill == null) {
       if (_pendingGap > 0) _creditGap(_pendingGap.clamp(0, 3600).toDouble());
       _pauseClock();
       state = RunState.paused;
       pausedByDisconnect = true;
+      pausedByHardware = false;
       _autosave();
       HapticFeedback.heavyImpact();
       notifyListeners();
@@ -937,44 +1152,48 @@ class WorkoutController extends ChangeNotifier {
     }
 
     final v = speed;
-    if (v >= 0.5) {
-      _beltMovedSinceStart = true;
-    }
-
-    // Fallback dla bieżni FTMS bez 0x2ADA: jeśli pas już wcześniej jechał i nagle stanął na >= 3 s
-    if (_beltMovedSinceStart && !_waitingResumeRamp && targetSpeed >= 1.0) {
-      if (v < 0.2) {
-        _zeroSpeedSec += dt > 0 ? dt : 1.0;
-        if (_zeroSpeedSec >= 3.0) {
-          _pauseFromHardware();
-          return;
-        }
-      } else {
-        _zeroSpeedSec = 0;
-      }
-    } else {
-      _zeroSpeedSec = 0;
-    }
-
     if (dt > 0) {
       _lastV = v;
       _lastInc = incline;
     }
     if (!_usingDeviceDist) {
       distanceM += v / 3.6 * dt;
-      elevationM += v / 3.6 * dt * (incline / 100);
+      if (incline > 0) elevationM += v / 3.6 * dt * (incline / 100);
     }
     kcal += _kcalPerSec(v, incline) * dt;
     if (!_usingDeviceSteps && v >= 0.5) {
-      steps += v / 3.6 * dt / strideLengthM(settings.heightCm, v);
+      steps +=
+          v / 3.6 * dt / strideLengthM(settings.heightCm, v, inclinePct: incline);
     }
     if (v > maxSpeed) maxSpeed = v;
     final h = hr;
+    if (dev.hrm != null) _usedExternalBand = true;
     if (h != null && h > 0) {
       _hrSum += h * dt;
       _hrWeight += dt;
       if (h > _maxHr) _maxHr = h;
+      if (elapsed - _hrTrendAt >= 30) {
+        if (_hrSamplePrev != null) {
+          _hrTrendBpmPerMin = ((h - _hrSamplePrev!) * 60 / (elapsed - _hrTrendAt))
+              .round();
+        }
+        _hrSamplePrev = h;
+        _hrTrendAt = elapsed;
+      }
     }
+
+    if (race.active && dt > 0) {
+      race.tick(
+        dt,
+        userDistanceM: distanceM,
+        userSpeedKmh: v,
+        elapsedSec: elapsed,
+      );
+      if (race.justOvertook) {
+        HapticFeedback.selectionClick();
+      }
+    }
+
     while (elapsed >= _nextSampleAt) {
       speedSamples.add(v);
       hrSamples.add(h ?? 0);
@@ -983,9 +1202,10 @@ class WorkoutController extends ChangeNotifier {
     if (elapsed - _lastSavedAt >= 5) {
       _lastSavedAt = elapsed;
       _autosave();
+      final rankTag = race.active ? ' · #${race.userPlace}/${race.totalRunners}' : '';
       WorkoutBackground.update(
         title,
-        '${fmtDuration(elapsed)} · ${(distanceM / 1000).toStringAsFixed(2)} km · ${kcal.round()} kcal',
+        '${fmtDuration(elapsed)} · ${(distanceM / 1000).toStringAsFixed(2)} km · ${kcal.round()} kcal$rankTag',
       );
     }
 
@@ -1012,9 +1232,17 @@ class WorkoutController extends ChangeNotifier {
           targetSpeed = double.parse(desired.clamp(minS, maxS).toStringAsFixed(1));
         }
       }
+    } else if (goal.type == GoalType.hrZone) {
+      _stepHrAutoPace(h);
+    } else if (goal.type == GoalType.aiCoach) {
+      if (elapsed >= goal.value * 60) {
+        finish();
+        return;
+      }
+      _tickAiSupervision(seq, h);
     } else {
       final done = switch (goal.type) {
-        GoalType.none => false,
+        GoalType.none || GoalType.hrZone || GoalType.aiCoach => false,
         GoalType.time => elapsed >= goal.value * 60,
         GoalType.distance => distanceM >= goal.value * 1000,
         GoalType.calories => kcal >= goal.value,
@@ -1046,6 +1274,181 @@ class WorkoutController extends ChangeNotifier {
     notifyListeners();
   }
 
+  void _tickAiSupervision(int seq, int? currentHr) {
+    // 1. Lokalny strażnik tętna co 15 s (0 tokenów)
+    final ceiling = goal.value2?.round() ?? (settings.maxHr * 0.90).round();
+    if (aiCoachAuto &&
+        currentHr != null &&
+        currentHr > ceiling + 2 &&
+        elapsed - _lastSafetyHrTriggerAt >= 15) {
+      _lastSafetyHrTriggerAt = elapsed;
+      aiCoachMode = 'recover';
+      final (minS, _) = _speedBounds(dev.treadmill);
+      final safeSpd = (targetSpeed - 0.5).clamp(minS, settings.speedLimit);
+      aiCoachMessage = tx(
+        'Strażnik tętna ($currentHr bpm): zwalniam do ${safeSpd.toStringAsFixed(1)} km/h.',
+        'HR guard ($currentHr bpm): easing to ${safeSpd.toStringAsFixed(1)} km/h.',
+      );
+      unawaited(setSpeed(safeSpd, fromAutoCtrl: true));
+      HapticFeedback.mediumImpact();
+    }
+
+    // 2. Okresowa konsultacja z AI / silnikiem lokalnym
+    if (elapsed >= _nextAiCheckAt && !_aiCheckInFlight) {
+      unawaited(_runAiSupervisionCheck(seq));
+    }
+  }
+
+  Future<void> triggerAiCheckNow() {
+    if (!isAiSupervised || state != RunState.running) return Future.value();
+    return _runAiSupervisionCheck(_runSeq);
+  }
+
+  void toggleAiCoachAuto() {
+    aiCoachAuto = !aiCoachAuto;
+    notifyListeners();
+  }
+
+  Future<void> _runAiSupervisionCheck(int seq) async {
+    if (_aiCheckInFlight ||
+        seq != _runSeq ||
+        state != RunState.running ||
+        !isAiSupervised) {
+      return;
+    }
+    _aiCheckInFlight = true;
+    aiCoachBusy = true;
+    _nextAiCheckAt = elapsed + 180;
+    notifyListeners();
+
+    final t = dev.treadmill;
+    final (minS, maxS) = _speedBounds(t);
+    final supportsInc = t?.supportsIncline ?? false;
+    final maxInc = t?.maxIncline ?? 12.0;
+    final avgHrVal = _hrWeight > 0 ? (_hrSum / _hrWeight).round() : null;
+    final targetSec = (goal.value * 60).round();
+    final curHr = hr;
+    final ceilHr = goal.value2?.round();
+
+    AiSupervisionDecision decision;
+    var usedOffline = false;
+    if (settings.aiApiKey.trim().isNotEmpty && !kIsWeb) {
+      _cachedAiContext ??= buildCompactAiContext(
+        history.sessions,
+        weightKg: settings.weightKg,
+        heightCm: settings.heightCm,
+        age: settings.age,
+        speedLimit: settings.speedLimit,
+        manualInclineEnabled: settings.manualInclineEnabled,
+        manualInclinePct: settings.manualInclinePct,
+        streakDays: history.streakDays,
+      );
+      try {
+        decision = await superviseWorkoutWithAi(
+          provider: settings.aiProvider,
+          apiKey: settings.aiApiKey,
+          model: settings.aiModel,
+          baseUrl: settings.aiBaseUrl,
+          preset: goal.aiPreset ?? AiCoachPreset.endurance,
+          customGoal: goal.aiPrompt ?? '',
+          targetDurationSec: targetSec,
+          elapsedSec: elapsed,
+          currentSpeed: targetSpeed,
+          currentIncline: incline,
+          minSpeed: minS,
+          maxSpeed: maxS,
+          supportsIncline: supportsInc,
+          maxIncline: maxInc,
+          manualIncline: settings.manualInclineEnabled,
+          hr: curHr,
+          avgHr: avgHrVal,
+          hrTrendBpmPerMin: _hrTrendBpmPerMin,
+          maxHr: settings.maxHr,
+          targetHrCeiling: ceilHr,
+          userManualNote: _userManualNote,
+          lastDecisionSummary:
+              '$aiCoachMode@${targetSpeed.toStringAsFixed(1)}',
+          compactHistoryContext: _cachedAiContext!,
+        );
+      } catch (e) {
+        debugPrint('AI supervision fallback: $e');
+        usedOffline = true;
+        decision = localCoachDecision(
+          preset: goal.aiPreset ?? AiCoachPreset.endurance,
+          targetDurationSec: targetSec,
+          elapsedSec: elapsed,
+          currentSpeed: targetSpeed,
+          minSpeed: minS,
+          maxSpeed: maxS,
+          supportsIncline: supportsInc,
+          maxIncline: maxInc,
+          manualIncline: settings.manualInclineEnabled,
+          hr: curHr,
+          maxHr: settings.maxHr,
+          targetHrCeiling: ceilHr,
+          isApiOffline: true,
+        );
+      }
+    } else {
+      decision = localCoachDecision(
+        preset: goal.aiPreset ?? AiCoachPreset.endurance,
+        targetDurationSec: targetSec,
+        elapsedSec: elapsed,
+        currentSpeed: targetSpeed,
+        minSpeed: minS,
+        maxSpeed: maxS,
+        supportsIncline: supportsInc,
+        maxIncline: maxInc,
+        manualIncline: settings.manualInclineEnabled,
+        hr: curHr,
+        maxHr: settings.maxHr,
+        targetHrCeiling: ceilHr,
+        isApiOffline: false,
+      );
+    }
+
+    _aiCheckInFlight = false;
+    aiCoachBusy = false;
+    if (seq != _runSeq || state != RunState.running) return;
+
+    aiCoachMode = decision.mode;
+    aiCoachMessage = decision.message;
+    aiCoachOffline = usedOffline;
+    _nextAiCheckAt = elapsed + decision.nextCheckSec;
+    _userManualNote = null;
+    aiCoachLog.add('${fmtDuration(elapsed)} · ${decision.message}');
+    if (aiCoachLog.length > 15) aiCoachLog.removeAt(0);
+
+    if (aiCoachAuto && elapsed >= _manualSpeedHoldUntil) {
+      await setSpeed(decision.targetSpeed, fromAutoCtrl: true);
+      if (decision.targetIncline != null) {
+        await setIncline(decision.targetIncline!);
+      }
+    }
+    HapticFeedback.selectionClick();
+    notifyListeners();
+  }
+
+  void _stepHrAutoPace(int? currentHr) {
+    if (elapsed < _nextHrAdjustAt || elapsed < _manualSpeedHoldUntil) return;
+    _nextHrAdjustAt = elapsed + 10;
+    if (currentHr == null || currentHr <= 0) return;
+
+    final hrMin = goal.value;
+    final hrMax = goal.value2 ?? (hrMin + 15);
+    double delta = 0;
+    if (currentHr < hrMin) {
+      final gap = hrMin - currentHr;
+      delta = gap >= 10 ? 0.4 : 0.2;
+    } else if (currentHr > hrMax) {
+      final gap = currentHr - hrMax;
+      delta = gap >= 8 ? -0.5 : -0.3;
+    }
+    if (delta != 0) {
+      unawaited(setSpeed(targetSpeed + delta, fromAutoCtrl: true));
+    }
+  }
+
   (double, double) _speedBounds(Treadmill? t) {
     final minS = t?.minSpeed ?? 1.0;
     final limit = settings.speedLimit;
@@ -1059,16 +1462,40 @@ class WorkoutController extends ChangeNotifier {
     if (t == null || targetSpeed <= 0) return;
     final (minS, maxS) = _speedBounds(t);
 
-    final goal = targetSpeed.clamp(minS, maxS);
+    final allowVar =
+        settings.naturalSpeedVariation &&
+        targetSpeed >= 2.5 &&
+        goal.type != GoalType.hrZone;
+    if (allowVar) {
+      final diffToBase = (targetSpeed - _commandedSpeed).abs();
+      if (diffToBase <= 0.45) {
+        _nextVariationIn--;
+        if (_nextVariationIn <= 0) {
+          _nextVariationIn = 8 + _rnd.nextInt(7);
+          final maxVar = (targetSpeed * 0.04).clamp(0.1, 0.4);
+          final pull = -_variationOffset * 0.4;
+          final step = (_rnd.nextDouble() * 0.3 - 0.15) + pull;
+          _variationOffset = double.parse(
+            (_variationOffset + step).clamp(-maxVar, maxVar).toStringAsFixed(1),
+          );
+        }
+      } else {
+        _variationOffset = 0;
+      }
+    } else {
+      _variationOffset = 0;
+    }
+
+    final goalSpd = (targetSpeed + _variationOffset).clamp(minS, maxS);
 
     double next;
     if (!settings.smoothSpeedRamp) {
-      next = goal;
+      next = goalSpd;
     } else {
       final maxStep = (0.6 * dt).clamp(0.1, 1.2);
-      final delta = goal - _commandedSpeed;
+      final delta = goalSpd - _commandedSpeed;
       if (delta.abs() <= maxStep) {
-        next = goal;
+        next = goalSpd;
       } else {
         next = _commandedSpeed + maxStep * delta.sign;
       }
@@ -1102,11 +1529,15 @@ class WorkoutController extends ChangeNotifier {
     if (sec <= 0 || _lastV < 0.5) return;
     if (!_usingDeviceDist) {
       distanceM += _lastV / 3.6 * sec;
-      elevationM += _lastV / 3.6 * sec * (_lastInc / 100);
+      if (_lastInc > 0) elevationM += _lastV / 3.6 * sec * (_lastInc / 100);
     }
     kcal += _kcalPerSec(_lastV, _lastInc) * sec;
     if (!_usingDeviceSteps) {
-      steps += _lastV / 3.6 * sec / strideLengthM(settings.heightCm, _lastV);
+      steps +=
+          _lastV /
+          3.6 *
+          sec /
+          strideLengthM(settings.heightCm, _lastV, inclinePct: _lastInc);
     }
   }
 
@@ -1120,10 +1551,19 @@ class WorkoutController extends ChangeNotifier {
     return vo2 * settings.weightKg / 1000 * 5 / 60;
   }
 
-  Future<void> setSpeed(double kmh) async {
+  Future<void> setSpeed(double kmh, {bool fromAutoCtrl = false}) async {
     final t = dev.treadmill;
     final (minS, maxS) = _speedBounds(t);
     targetSpeed = double.parse(kmh.clamp(minS, maxS).toStringAsFixed(1));
+    if (!fromAutoCtrl) {
+      if (goal.type == GoalType.hrZone) {
+        _manualSpeedHoldUntil = elapsed + 20;
+      } else if (goal.type == GoalType.aiCoach) {
+        _manualSpeedHoldUntil = elapsed + 35;
+        _userManualNote =
+            'User manually changed speed to ${targetSpeed.toStringAsFixed(1)} km/h';
+      }
+    }
     if (!settings.smoothSpeedRamp && !_waitingResumeRamp) {
       _commandedSpeed = targetSpeed;
       _lastSentSpeed = targetSpeed;
@@ -1155,11 +1595,10 @@ class WorkoutController extends ChangeNotifier {
     if (state == RunState.running) {
       _waitingResumeRamp = false;
       _resumeWaitUntil = null;
-      _pausedByHardware = false;
-      _zeroSpeedSec = 0;
       _pauseClock();
       state = RunState.paused;
       pausedByDisconnect = false;
+      pausedByHardware = false;
       _lastDeviceDist = null;
       _lastDeviceSteps = null;
       _autosave();
@@ -1174,11 +1613,8 @@ class WorkoutController extends ChangeNotifier {
     if (state == RunState.paused) {
       final t = dev.treadmill;
       if (t == null) return false;
-      final wasHwPaused = _pausedByHardware;
-      _pausedByHardware = false;
-      _beltMovedSinceStart = false;
-      _zeroSpeedSec = 0;
       pausedByDisconnect = false;
+      pausedByHardware = false;
       _pendingGap = 0;
       _lastDataAt = DateTime.now();
       _lastDeviceElapsed = null;
@@ -1188,14 +1624,9 @@ class WorkoutController extends ChangeNotifier {
       _resumeWaitUntil = DateTime.now().add(const Duration(milliseconds: 3500));
       _commandedSpeed = t.minSpeed;
       _lastSentSpeed = -1;
-      notifyListeners();
-      if (wasHwPaused) {
-        // Jeśli pauzę wymusiła bieżnia/pilot, wyczyść ją najpierw przez stop -> start
-        await t.stop();
-        await Future.delayed(const Duration(milliseconds: 350));
-        if (state != RunState.running || dev.treadmill != t) return true;
-      }
+      _variationOffset = 0;
       await t.start();
+      notifyListeners();
       return true;
     }
     return false;
@@ -1207,26 +1638,30 @@ class WorkoutController extends ChangeNotifier {
     segmentIndex = i;
     final seg = p.segments[i];
     HapticFeedback.mediumImpact();
-    unawaited(setSpeed(seg.speed));
+    unawaited(setSpeed(seg.speed, fromAutoCtrl: true));
     unawaited(setIncline(seg.incline));
   }
 
   WorkoutSession _snapshot({bool copyLists = false}) => WorkoutSession(
-        id: 'w_${(_startTime ?? DateTime.now()).millisecondsSinceEpoch}',
-        start: _startTime ?? DateTime.now(),
-        title: title,
-        durationSec: elapsed,
-        distanceKm: distanceM / 1000,
-        kcal: kcal,
-        maxSpeed: maxSpeed,
-        avgHr: _hrWeight > 0 ? (_hrSum / _hrWeight).round() : null,
-        maxHr: _maxHr > 0 ? _maxHr : null,
-        elevationM: elevationM,
-        steps: steps > 0 ? steps.round() : null,
-        stepsEstimated: stepsEstimated,
-        speedSamples: copyLists ? List<double>.from(speedSamples) : speedSamples,
-        hrSamples: copyLists ? List<int>.from(hrSamples) : hrSamples,
-      );
+    id: 'w_${(_startTime ?? DateTime.now()).millisecondsSinceEpoch}',
+    start: _startTime ?? DateTime.now(),
+    title: title,
+    durationSec: elapsed,
+    distanceKm: distanceM / 1000,
+    kcal: kcal,
+    maxSpeed: maxSpeed,
+    avgHr: _hrWeight > 0 ? (_hrSum / _hrWeight).round() : null,
+    maxHr: _maxHr > 0 ? _maxHr : null,
+    elevationM: elevationM,
+    steps: steps > 0 ? steps.round() : null,
+    stepsEstimated: stepsEstimated,
+    hrFromExternalBand: _usedExternalBand,
+    speedSamples: copyLists ? List<double>.from(speedSamples) : speedSamples,
+    hrSamples: copyLists ? List<int>.from(hrSamples) : hrSamples,
+    rankPlace: race.active ? race.userPlace : null,
+    rankTotal: race.active ? race.totalRunners : null,
+    aiCoached: isAiSupervised,
+  );
 
   void _autosave() {
     if (state != RunState.running && state != RunState.paused) return;
@@ -1238,9 +1673,12 @@ class WorkoutController extends ChangeNotifier {
 
   WorkoutSession? finish() {
     if (state == RunState.idle) return null;
+    _runSeq++;
     if (state == RunState.running) _pauseClock();
     _timer?.cancel();
+    _timer = null;
     _dataSub?.cancel();
+    _dataSub = null;
     dev.keepAlive = false;
     dev.treadmill?.stop();
     WakelockPlus.disable().catchError((_) {});
@@ -1249,6 +1687,22 @@ class WorkoutController extends ChangeNotifier {
     if (elapsed >= 20) {
       s = _snapshot(copyLists: true);
       history.add(s);
+      if (settings.ghAutoSync &&
+          settings.ghRepo.trim().isNotEmpty &&
+          settings.ghToken.trim().isNotEmpty &&
+          programs != null) {
+        unawaited(
+          runCloudSync(settings, history, programs!).catchError((e) {
+            debugPrint('Auto GitHub sync error: $e');
+            return const GitHubSyncResult(
+              pulledSessions: 0,
+              pulledPrograms: 0,
+              pushedSessions: 0,
+              compressedBytes: 0,
+            );
+          }),
+        );
+      }
     }
     _clearAutosave();
     lastFinished = s;
@@ -1257,12 +1711,14 @@ class WorkoutController extends ChangeNotifier {
     targetIncline = 0;
     _commandedSpeed = 0;
     _lastSentSpeed = -1;
+    _variationOffset = 0;
     _waitingResumeRamp = false;
     _resumeWaitUntil = null;
-    _beltMovedSinceStart = false;
-    _zeroSpeedSec = 0;
-    _pausedByHardware = false;
     pausedByDisconnect = false;
+    pausedByHardware = false;
+    _aiCheckInFlight = false;
+    aiCoachBusy = false;
+    race.reset();
     notifyListeners();
     return s;
   }

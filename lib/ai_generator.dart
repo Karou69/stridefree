@@ -1,4 +1,5 @@
-// Generator całych paczek treningów przez tanie / darmowe API AI (Gemini lub OpenAI-compatible).
+// Generator paczek treningów, analiza po biegu oraz nadzór trenera AI na żywo
+// (z kompaktowym kontekstem dla minimalnego zużycia tokenów + fallback offline).
 import 'dart:convert';
 import 'dart:io';
 
@@ -7,16 +8,68 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'l10n.dart';
 import 'models.dart';
 
-Future<List<WorkoutProgram>> generateWorkoutPack({
+const kDefaultGeminiModel = 'gemini-3.5-flash-lite';
+const kSuggestedGeminiModels = ['gemini-3.5-flash-lite', 'gemini-3.5-flash'];
+const _geminiFallbacks = ['gemini-3.5-flash', 'gemini-3.0-flash'];
+
+/// Buduje zwięzły (~130-170 tokenów) opis profilu i historii dla AI.
+String buildCompactAiContext(
+  List<WorkoutSession> sessions, {
+  required double weightKg,
+  required double heightCm,
+  required int age,
+  required double speedLimit,
+  required bool manualInclineEnabled,
+  required double manualInclinePct,
+  required int streakDays,
+}) {
+  final now = DateTime.now();
+  final d7 = now.subtract(const Duration(days: 7));
+  final d30 = now.subtract(const Duration(days: 30));
+  var c7 = 0, s7 = 0, c30 = 0;
+  var km7 = 0.0, km30 = 0.0, kmAll = 0.0;
+
+  for (final s in sessions) {
+    kmAll += s.distanceKm;
+    if (!s.start.isBefore(d30)) {
+      c30++;
+      km30 += s.distanceKm;
+    }
+    if (!s.start.isBefore(d7)) {
+      c7++;
+      km7 += s.distanceKm;
+      s7 += s.durationSec;
+    }
+  }
+  final avg7 = s7 > 0 ? (km7 / (s7 / 3600)).toStringAsFixed(1) : '0';
+  final recent = sessions.take(5).map((s) {
+    final dt = '${s.start.month}/${s.start.day}';
+    final hr = s.avgHr != null ? ' hr${s.avgHr}' : '';
+    return '$dt ${s.distanceKm.toStringAsFixed(1)}km ${(s.durationSec / 60).round()}m avg${s.avgSpeed.toStringAsFixed(1)}$hr';
+  }).join('; ');
+
+  return 'Profile:${heightCm.round()}cm,${weightKg.round()}kg,${age}y,HRmax${220 - age},lim${speedLimit.toStringAsFixed(0)}km/h'
+      '${manualInclineEnabled ? ',manInc${manualInclinePct.toStringAsFixed(1)}%' : ''}\n'
+      'Load:7d=${c7}x/${km7.toStringAsFixed(1)}km(avg$avg7);30d=${c30}x/${km30.toStringAsFixed(1)}km;all=${sessions.length}x/${kmAll.toStringAsFixed(0)}km;streak=${streakDays}d\n'
+      'Recent5:${recent.isEmpty ? 'none' : recent}';
+}
+
+Future<String> _readResponse(HttpClientResponse res) async {
+  final chunks = await res.toList();
+  final bytes = chunks.expand((e) => e).toList();
+  return utf8.decode(bytes, allowMalformed: true);
+}
+
+Future<String> _callAi({
   required String provider,
   required String apiKey,
   required String model,
   required String baseUrl,
-  required String prompt,
-  required int count,
-  required double speedLimit,
-  required bool manualIncline,
-  required double manualInclinePct,
+  required String systemPrompt,
+  required String userPrompt,
+  required bool jsonMode,
+  int? maxTokens,
+  Duration timeout = const Duration(seconds: 35),
 }) async {
   if (kIsWeb) {
     throw Exception(
@@ -36,66 +89,78 @@ Future<List<WorkoutProgram>> generateWorkoutPack({
     );
   }
 
-  final langInstruction = isEn
-      ? 'Write workout names and short descriptions in English.'
-      : 'Nazwy treningów i krótkie opisy napisz po polsku.';
-  final inclineInfo = manualIncline
-      ? 'The treadmill has fixed manual incline at ${manualInclinePct.toStringAsFixed(1)}%, so set "incline": 0 in every segment.'
-      : 'You may use motorized incline from 0 to 12%.';
-
-  final systemPrompt =
-      'You are an expert running coach. Generate exactly $count diverse treadmill workouts as pure JSON.\n'
-      '$langInstruction\n'
-      'Hard treadmill speed limit: min 2.0 km/h, max ${speedLimit.toStringAsFixed(1)} km/h.\n'
-      '$inclineInfo\n'
-      'Use optional "endSpeed" for gradual progressive ramps (e.g. warm-up 4.0 -> 6.0, cool-down 6.0 -> 3.5, or progressive runs).\n'
-      'Return ONLY JSON matching:\n'
-      '{"programs":[{"name":"...","description":"...","segments":[{"durationSec":300,"speed":4.5,"endSpeed":6.0,"incline":0}]}]}';
-
-  final userPrompt = prompt.trim().isEmpty
-      ? tx(
-          'Zróżnicowana paczka treningów na poprawę kondycji i spalanie tłuszczu',
-          'Diverse pack of workouts for endurance and fat burning',
-        )
-      : prompt.trim();
-
-  final client = HttpClient()..connectionTimeout = const Duration(seconds: 15);
+  final client = HttpClient()..connectionTimeout = const Duration(seconds: 12);
   try {
-    final String rawJson;
     if (provider == 'gemini') {
-      final m = model.trim().isEmpty ? 'gemini-2.5-flash' : model.trim();
-      final uri = Uri.parse(
-        'https://generativelanguage.googleapis.com/v1beta/models/$m:generateContent',
-      );
-      final req = await client.postUrl(uri);
-      req.headers.set(HttpHeaders.contentTypeHeader, 'application/json; charset=utf-8');
-      req.headers.set('x-goog-api-key', key);
-      req.add(
-        utf8.encode(
-          jsonEncode({
-            'contents': [
-              {
+      final userModel = model.trim();
+      final candidates = userModel.isEmpty
+          ? [kDefaultGeminiModel, ..._geminiFallbacks]
+          : [userModel];
+
+      Exception? lastErr;
+      for (final m in candidates) {
+        final uri = Uri.parse(
+          'https://generativelanguage.googleapis.com/v1beta/models/$m:generateContent',
+        );
+        final req = await client.postUrl(uri);
+        req.headers.set(
+          HttpHeaders.contentTypeHeader,
+          'application/json; charset=utf-8',
+        );
+        req.headers.set('x-goog-api-key', key);
+        req.add(
+          utf8.encode(
+            jsonEncode({
+              'systemInstruction': {
                 'parts': [
-                  {'text': '$systemPrompt\n\nUser request: $userPrompt'},
+                  {'text': systemPrompt},
                 ],
               },
-            ],
-            'generationConfig': {
-              'responseMimeType': 'application/json',
-              'temperature': 0.7,
-            },
-          }),
-        ),
-      );
-      final res = await req.close().timeout(const Duration(seconds: 40));
-      final body = await res.transform(utf8.decoder).join();
-      if (res.statusCode < 200 || res.statusCode >= 300) {
-        throw Exception('Gemini API (${res.statusCode}): ${_extractErr(body)}');
+              'contents': [
+                {
+                  'role': 'user',
+                  'parts': [
+                    {'text': userPrompt},
+                  ],
+                },
+              ],
+              'generationConfig': {
+                if (jsonMode) 'responseMimeType': 'application/json',
+                if (maxTokens != null) 'maxOutputTokens': maxTokens,
+                'temperature': 0.65,
+              },
+            }),
+          ),
+        );
+        final res = await req.close().timeout(timeout);
+        final body = await _readResponse(res);
+        if (res.statusCode >= 200 && res.statusCode < 300) {
+          final decoded = jsonDecode(body) as Map;
+          final cands = decoded['candidates'] as List?;
+          final parts = cands?.firstOrNull?['content']?['parts'] as List?;
+          final text = (parts ?? const [])
+              .map((p) => (p as Map?)?['text'] as String? ?? '')
+              .join();
+          if (text.trim().isEmpty) {
+            throw Exception(
+              tx('AI zwróciło pustą odpowiedź.', 'AI returned an empty response.'),
+            );
+          }
+          return text;
+        }
+        final errMsg = _extractErr(body);
+        lastErr = Exception('Gemini API (${res.statusCode}): $errMsg');
+        final canFallback =
+            userModel.isEmpty &&
+            (res.statusCode == 404 ||
+                res.statusCode == 503 ||
+                (res.statusCode == 400 &&
+                    errMsg.toLowerCase().contains('not found')));
+        if (!canFallback) {
+          throw lastErr;
+        }
       }
-      final decoded = jsonDecode(body) as Map;
-      final candidates = decoded['candidates'] as List?;
-      final parts = candidates?.firstOrNull?['content']?['parts'] as List?;
-      rawJson = (parts?.firstOrNull?['text'] as String?) ?? '';
+      throw lastErr!;
     } else {
       final m = model.trim().isEmpty ? 'gpt-4o-mini' : model.trim();
       var url = baseUrl.trim().isEmpty
@@ -104,36 +169,402 @@ Future<List<WorkoutProgram>> generateWorkoutPack({
       if (!url.endsWith('/chat/completions')) {
         url = '${url.replaceFirst(RegExp(r'/+$'), '')}/chat/completions';
       }
-      final req = await client.postUrl(Uri.parse(url));
-      req.headers.set(HttpHeaders.contentTypeHeader, 'application/json; charset=utf-8');
-      req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $key');
-      req.add(
-        utf8.encode(
-          jsonEncode({
-            'model': m,
-            'messages': [
-              {'role': 'system', 'content': systemPrompt},
-              {'role': 'user', 'content': userPrompt},
-            ],
-            'response_format': {'type': 'json_object'},
-            'temperature': 0.7,
-          }),
-        ),
-      );
-      final res = await req.close().timeout(const Duration(seconds: 40));
-      final body = await res.transform(utf8.decoder).join();
-      if (res.statusCode < 200 || res.statusCode >= 300) {
-        throw Exception('AI API (${res.statusCode}): ${_extractErr(body)}');
+
+      Future<(int, String)> sendOpenAi(bool useJsonFormat) async {
+        final req = await client.postUrl(Uri.parse(url));
+        req.headers.set(
+          HttpHeaders.contentTypeHeader,
+          'application/json; charset=utf-8',
+        );
+        req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $key');
+        req.add(
+          utf8.encode(
+            jsonEncode({
+              'model': m,
+              'messages': [
+                {'role': 'system', 'content': systemPrompt},
+                {'role': 'user', 'content': userPrompt},
+              ],
+              if (useJsonFormat) 'response_format': {'type': 'json_object'},
+              if (maxTokens != null) 'max_tokens': maxTokens,
+              'temperature': 0.65,
+            }),
+          ),
+        );
+        final res = await req.close().timeout(timeout);
+        return (res.statusCode, await _readResponse(res));
+      }
+
+      var (status, body) = await sendOpenAi(jsonMode);
+      if (status == 400 &&
+          jsonMode &&
+          body.toLowerCase().contains('response_format')) {
+        (status, body) = await sendOpenAi(false);
+      }
+      if (status < 200 || status >= 300) {
+        throw Exception('AI API ($status): ${_extractErr(body)}');
       }
       final decoded = jsonDecode(body) as Map;
       final choices = decoded['choices'] as List?;
-      rawJson = (choices?.firstOrNull?['message']?['content'] as String?) ?? '';
+      return (choices?.firstOrNull?['message']?['content'] as String?) ?? '';
     }
-
-    return _parseAiProgramsJson(rawJson, speedLimit, manualIncline);
   } finally {
     client.close(force: true);
   }
+}
+
+Future<List<WorkoutProgram>> generateWorkoutPack({
+  required String provider,
+  required String apiKey,
+  required String model,
+  required String baseUrl,
+  required String prompt,
+  required int count,
+  required double speedLimit,
+  required bool manualIncline,
+  required double manualInclinePct,
+  required String compactHistoryContext,
+}) async {
+  final langInstruction = isEn
+      ? 'Write names and short descriptions in English.'
+      : 'Nazwy i krótkie opisy napisz po polsku.';
+  final inclineInfo = manualIncline
+      ? 'Fixed manual incline ${manualInclinePct.toStringAsFixed(1)}%, set "incline":0.'
+      : 'Motorized incline 0..12%.';
+
+  final systemPrompt =
+      'Running coach. Return ONLY JSON for $count progressive treadmill workouts tailored to user history.\n'
+      '$langInstruction\n'
+      'Speed bounds: 2.0..${speedLimit.toStringAsFixed(1)} km/h. $inclineInfo\n'
+      'Use optional "endSpeed" for sloped warm-ups/progressions/cool-downs.\n'
+      'Schema:{"programs":[{"name":"...","description":"...","segments":[{"durationSec":300,"speed":4.5,"endSpeed":6.0,"incline":0}]}]}';
+
+  final userGoal = prompt.trim().isEmpty
+      ? tx(
+          'Zróżnicowana paczka treningów na poprawę kondycji i spalanie',
+          'Diverse pack for endurance and fat burn',
+        )
+      : prompt.trim();
+
+  final rawJson = await _callAi(
+    provider: provider,
+    apiKey: apiKey,
+    model: model,
+    baseUrl: baseUrl,
+    systemPrompt: systemPrompt,
+    userPrompt: '$compactHistoryContext\nGoal:$userGoal',
+    jsonMode: true,
+    maxTokens: (count * 480).clamp(1600, 3600),
+  );
+
+  return _parseAiProgramsJson(rawJson, speedLimit, manualIncline);
+}
+
+Future<String> analyzeWorkoutWithAi({
+  required String provider,
+  required String apiKey,
+  required String model,
+  required String baseUrl,
+  required WorkoutSession s,
+  required String compactHistoryContext,
+}) async {
+  final lang = isEn ? 'Answer in concise English.' : 'Odpowiedz zwięźle po polsku.';
+  final systemPrompt =
+      'Running coach. $lang Max 110 words in 3 short bullet points: '
+      '1) Ocena treningu i tętna/tempa, 2) Regeneracja i technika, 3) Konkretna propozycja kolejnego treningu. '
+      'No fluff.';
+
+  final hrPart = s.avgHr != null
+      ? 'avgHR=${s.avgHr},maxHR=${s.maxHr ?? s.avgHr}'
+      : 'noHR';
+  final userPrompt =
+      '$compactHistoryContext\n'
+      'ThisRun:${s.title},dur=${(s.durationSec / 60).round()}m,dist=${s.distanceKm.toStringAsFixed(2)}km,'
+      'avg=${s.avgSpeed.toStringAsFixed(1)}km/h,max=${s.maxSpeed.toStringAsFixed(1)},'
+      'kcal=${s.kcal.round()},elev=${s.elevationM.round()}m,$hrPart';
+
+  final text = await _callAi(
+    provider: provider,
+    apiKey: apiKey,
+    model: model,
+    baseUrl: baseUrl,
+    systemPrompt: systemPrompt,
+    userPrompt: userPrompt,
+    jsonMode: false,
+    maxTokens: 420,
+  );
+  return text.trim();
+}
+
+// ---------------------------------------------------------------------------
+// Nadzór trenera AI na żywo podczas treningu
+// ---------------------------------------------------------------------------
+
+class AiSupervisionDecision {
+  final double targetSpeed;
+  final double? targetIncline;
+  final String mode;
+  final int nextCheckSec;
+  final String message;
+  final bool fromAi;
+
+  const AiSupervisionDecision({
+    required this.targetSpeed,
+    this.targetIncline,
+    required this.mode,
+    required this.nextCheckSec,
+    required this.message,
+    required this.fromAi,
+  });
+}
+
+String aiCoachModeLabel(String mode) => switch (mode) {
+  'warmup' => tx('Rozgrzewka', 'Warm-up'),
+  'build' => tx('Budowanie', 'Building'),
+  'steady' => tx('Stabilnie', 'Steady'),
+  'push' => tx('Mocniej', 'Push'),
+  'recover' => tx('Regeneracja', 'Recovery'),
+  'cooldown' => tx('Schłodzenie', 'Cool-down'),
+  _ => tx('Nadzór AI', 'AI Coach'),
+};
+
+Future<AiSupervisionDecision> superviseWorkoutWithAi({
+  required String provider,
+  required String apiKey,
+  required String model,
+  required String baseUrl,
+  required AiCoachPreset preset,
+  required String customGoal,
+  required int targetDurationSec,
+  required int elapsedSec,
+  required double currentSpeed,
+  required double currentIncline,
+  required double minSpeed,
+  required double maxSpeed,
+  required bool supportsIncline,
+  required double maxIncline,
+  required bool manualIncline,
+  required int? hr,
+  required int? avgHr,
+  required int hrTrendBpmPerMin,
+  required int maxHr,
+  required int? targetHrCeiling,
+  required String? userManualNote,
+  required String lastDecisionSummary,
+  required String compactHistoryContext,
+}) async {
+  final lang = isEn ? 'msg in English' : 'msg po polsku';
+  final incRule = (!supportsIncline || manualIncline)
+      ? 'Set "incline":0.'
+      : 'Optional incline 0..${maxIncline.toStringAsFixed(0)}.';
+
+  final systemPrompt =
+      'Live treadmill coach. Return ONLY JSON. $lang, max 14 words in "msg".\n'
+      'Allowed modes: warmup|build|steady|push|recover|cooldown.\n'
+      'Speed range: ${minSpeed.toStringAsFixed(1)}..${maxSpeed.toStringAsFixed(1)} km/h. '
+      'Change speed safely (max ±2.0 km/h from current). $incRule\n'
+      'Respect HR ceiling if provided. Plan cooldown in final 3 minutes.\n'
+      'Schema:{"speed":7.5,"incline":0,"mode":"steady","nextSec":180,"msg":"..."}';
+
+  final remMin = ((targetDurationSec - elapsedSec) / 60).clamp(0, 180).toStringAsFixed(1);
+  final hrInfo = hr != null
+      ? 'HR=$hr(avg=${avgHr ?? hr},trend=${hrTrendBpmPerMin >= 0 ? '+' : ''}$hrTrendBpmPerMin/m,maxHR=$maxHr${targetHrCeiling != null ? ',ceil=$targetHrCeiling' : ''})'
+      : 'noHR';
+  final goalStr = customGoal.trim().isNotEmpty
+      ? customGoal.trim()
+      : preset.name;
+
+  final userPrompt =
+      '$compactHistoryContext\n'
+      'Goal:$goalStr(${(targetDurationSec / 60).round()}m);Elapsed=${(elapsedSec / 60).toStringAsFixed(1)}m;Left=${remMin}m\n'
+      'Now:spd=${currentSpeed.toStringAsFixed(1)},inc=${currentIncline.toStringAsFixed(1)}%,$hrInfo\n'
+      'Prev:$lastDecisionSummary${userManualNote != null ? ';Note:$userManualNote' : ''}';
+
+  final raw = await _callAi(
+    provider: provider,
+    apiKey: apiKey,
+    model: model,
+    baseUrl: baseUrl,
+    systemPrompt: systemPrompt,
+    userPrompt: userPrompt,
+    jsonMode: true,
+    maxTokens: 260,
+    timeout: const Duration(seconds: 15),
+  );
+
+  final j = jsonDecode(_stripJsonObject(raw)) as Map;
+  final rawSpd = (j['speed'] as num?)?.toDouble() ?? currentSpeed;
+  final lowSafe = (currentSpeed - 2.2).clamp(minSpeed, maxSpeed);
+  final highSafe = (currentSpeed + 2.2).clamp(minSpeed, maxSpeed);
+  final spd = double.parse(
+    rawSpd.clamp(lowSafe, highSafe).clamp(minSpeed, maxSpeed).toStringAsFixed(1),
+  );
+  final double? inc = (!supportsIncline || manualIncline)
+      ? null
+      : ((j['incline'] as num?)?.toDouble() ?? currentIncline)
+            .clamp(0.0, maxIncline)
+            .roundToDouble();
+  final mode = switch ((j['mode'] as String?)?.trim().toLowerCase()) {
+    'warmup' || 'build' || 'steady' || 'push' || 'recover' || 'cooldown' =>
+      (j['mode'] as String).trim().toLowerCase(),
+    _ => 'steady',
+  };
+  final nextSec = ((j['nextSec'] as num?)?.toInt() ?? 180).clamp(90, 300);
+  final msg = (j['msg'] as String?)?.trim();
+
+  return AiSupervisionDecision(
+    targetSpeed: spd,
+    targetIncline: inc,
+    mode: mode,
+    nextCheckSec: nextSec,
+    message: (msg == null || msg.isEmpty)
+        ? tx('Kontynuuj równym tempem.', 'Keep a steady pace.')
+        : msg,
+    fromAi: true,
+  );
+}
+
+/// Niezawodny lokalny silnik adaptacyjny (działa bez internetu lub przy błędzie API).
+AiSupervisionDecision localCoachDecision({
+  required AiCoachPreset preset,
+  required int targetDurationSec,
+  required int elapsedSec,
+  required double currentSpeed,
+  required double minSpeed,
+  required double maxSpeed,
+  required bool supportsIncline,
+  required double maxIncline,
+  required bool manualIncline,
+  required int? hr,
+  required int maxHr,
+  required int? targetHrCeiling,
+  required bool isApiOffline,
+}) {
+  final frac = targetDurationSec > 0
+      ? (elapsedSec / targetDurationSec).clamp(0.0, 1.0)
+      : 0.5;
+  final remaining = targetDurationSec - elapsedSec;
+
+  double clampSpd(double v) =>
+      double.parse(v.clamp(minSpeed, maxSpeed).toStringAsFixed(1));
+
+  final double? baseInc = (!supportsIncline || manualIncline)
+      ? null
+      : (preset == AiCoachPreset.fatBurn ? 2.0 : 1.0).clamp(0.0, maxIncline);
+
+  // 1. Rozgrzewka (pierwsze 3 min)
+  if (elapsedSec < 180 && targetDurationSec >= 480) {
+    final spd = clampSpd(elapsedSec < 60 ? 4.2 : 5.2);
+    return AiSupervisionDecision(
+      targetSpeed: spd,
+      targetIncline: (!supportsIncline || manualIncline) ? null : 0.0,
+      mode: 'warmup',
+      nextCheckSec: 90,
+      message: tx(
+        'Rozgrzewka: rozkręcamy tempo do ${spd.toStringAsFixed(1)} km/h.',
+        'Warm-up: easing up to ${spd.toStringAsFixed(1)} km/h.',
+      ),
+      fromAi: false,
+    );
+  }
+
+  // 2. Schłodzenie (ostatnie 3 min)
+  if (remaining <= 180 && targetDurationSec >= 600) {
+    final spd = clampSpd(remaining <= 60 ? 3.5 : 4.5);
+    return AiSupervisionDecision(
+      targetSpeed: spd,
+      targetIncline: (!supportsIncline || manualIncline) ? null : 0.0,
+      mode: 'cooldown',
+      nextCheckSec: 90,
+      message: tx(
+        'Schłodzenie: spokojny marsz ${spd.toStringAsFixed(1)} km/h na wyciszenie.',
+        'Cool-down: easy ${spd.toStringAsFixed(1)} km/h to bring HR down.',
+      ),
+      fromAi: false,
+    );
+  }
+
+  // 3. Ochrona sufitu tętna
+  final ceiling = targetHrCeiling ?? (maxHr * 0.90).round();
+  if (hr != null && hr > ceiling) {
+    final spd = clampSpd(currentSpeed - 0.6);
+    return AiSupervisionDecision(
+      targetSpeed: spd,
+      targetIncline: (!supportsIncline || manualIncline) ? null : 0.0,
+      mode: 'recover',
+      nextCheckSec: 90,
+      message: tx(
+        'Tętno $hr bpm powyżej limitu — zwalniam do ${spd.toStringAsFixed(1)} km/h.',
+        'HR $hr bpm above ceiling — easing to ${spd.toStringAsFixed(1)} km/h.',
+      ),
+      fromAi: false,
+    );
+  }
+
+  // 4. Część główna według trybu
+  final (targetZLow, targetZHigh, defaultCruise) = switch (preset) {
+    AiCoachPreset.fatBurn => (0.60, 0.72, 6.2),
+    AiCoachPreset.endurance => (0.68, 0.80, 7.8),
+    AiCoachPreset.intervals => (0.72, 0.86, 8.5),
+    AiCoachPreset.recovery => (0.52, 0.64, 5.2),
+    AiCoachPreset.custom => (0.65, 0.78, 7.2),
+  };
+
+  if (preset == AiCoachPreset.intervals) {
+    final cycle = (elapsedSec - 180) ~/ 120;
+    final wantPush = cycle.isEven && (hr == null || hr < (maxHr * 0.85));
+    final spd = clampSpd(wantPush ? defaultCruise + 2.0 : defaultCruise - 2.0);
+    return AiSupervisionDecision(
+      targetSpeed: spd,
+      targetIncline: baseInc,
+      mode: wantPush ? 'push' : 'recover',
+      nextCheckSec: 120,
+      message: wantPush
+          ? tx(
+              'Interwał: przyspieszam do ${spd.toStringAsFixed(1)} km/h!',
+              'Interval surge: pushing to ${spd.toStringAsFixed(1)} km/h!',
+            )
+          : tx(
+              'Aktywny odpoczynek: ${spd.toStringAsFixed(1)} km/h, wyrównaj oddech.',
+              'Active recovery at ${spd.toStringAsFixed(1)} km/h, catch your breath.',
+            ),
+      fromAi: false,
+    );
+  }
+
+  var nextSpd = currentSpeed < 4.5 ? defaultCruise : currentSpeed;
+  var mode = 'steady';
+  if (hr != null && hr > 0) {
+    final pct = hr / maxHr;
+    if (pct < targetZLow) {
+      nextSpd += 0.4;
+      mode = 'build';
+    } else if (pct > targetZHigh) {
+      nextSpd -= 0.4;
+      mode = 'recover';
+    }
+  } else if (frac < 0.7) {
+    nextSpd = (defaultCruise + frac * 1.2).clamp(minSpeed, maxSpeed);
+    mode = 'build';
+  }
+  final spd = clampSpd(nextSpd);
+
+  return AiSupervisionDecision(
+    targetSpeed: spd,
+    targetIncline: baseInc,
+    mode: mode,
+    nextCheckSec: 150,
+    message: isApiOffline
+        ? tx(
+            'Asystent lokalny: tempo ${spd.toStringAsFixed(1)} km/h (${aiCoachModeLabel(mode).toLowerCase()}).',
+            'Offline coach: ${spd.toStringAsFixed(1)} km/h (${aiCoachModeLabel(mode).toLowerCase()}).',
+          )
+        : tx(
+            'Dobre tempo ${spd.toStringAsFixed(1)} km/h — utrzymuj rytm.',
+            'Good pace at ${spd.toStringAsFixed(1)} km/h — hold this rhythm.',
+          ),
+    fromAi: false,
+  );
 }
 
 String _extractErr(String body) {
@@ -146,11 +577,7 @@ String _extractErr(String body) {
   return body.length > 160 ? body.substring(0, 160) : body;
 }
 
-List<WorkoutProgram> _parseAiProgramsJson(
-  String raw,
-  double speedLimit,
-  bool manualIncline,
-) {
+String _stripJsonObject(String raw) {
   var clean = raw.trim();
   if (clean.startsWith('\u0060\u0060\u0060')) {
     clean = clean
@@ -158,6 +585,24 @@ List<WorkoutProgram> _parseAiProgramsJson(
         .replaceFirst(RegExp(r'\u0060{3}\s*$'), '')
         .trim();
   }
+  final objStart = clean.indexOf('{');
+  final arrStart = clean.indexOf('[');
+  if (objStart != -1 && (arrStart == -1 || objStart < arrStart)) {
+    final objEnd = clean.lastIndexOf('}');
+    if (objEnd > objStart) return clean.substring(objStart, objEnd + 1);
+  } else if (arrStart != -1) {
+    final arrEnd = clean.lastIndexOf(']');
+    if (arrEnd > arrStart) return clean.substring(arrStart, arrEnd + 1);
+  }
+  return clean;
+}
+
+List<WorkoutProgram> _parseAiProgramsJson(
+  String raw,
+  double speedLimit,
+  bool manualIncline,
+) {
+  final clean = _stripJsonObject(raw);
   final decoded = jsonDecode(clean);
   final List rawList;
   if (decoded is Map && decoded['programs'] is List) {
@@ -184,7 +629,11 @@ List<WorkoutProgram> _parseAiProgramsJson(
     for (final rs in rawSegs) {
       if (rs is! Map) continue;
       final dur = ((rs['durationSec'] as num?)?.toInt() ?? 0).clamp(15, 7200);
-      final spd = ((rs['speed'] as num?)?.toDouble() ?? 5.0).clamp(1.0, maxSpd);
+      final spd = double.parse(
+        ((rs['speed'] as num?)?.toDouble() ?? 5.0)
+            .clamp(1.0, maxSpd)
+            .toStringAsFixed(1),
+      );
       final rawEnd = (rs['endSpeed'] as num?)?.toDouble();
       final endSpd = rawEnd == null
           ? null
@@ -195,7 +644,7 @@ List<WorkoutProgram> _parseAiProgramsJson(
       segs.add(
         Segment(
           durationSec: dur,
-          speed: double.parse(spd.toStringAsFixed(1)),
+          speed: spd,
           endSpeed: endSpd == spd ? null : endSpd,
           incline: inc,
         ),

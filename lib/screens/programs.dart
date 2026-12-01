@@ -1,3 +1,4 @@
+// Programy treningowe: wbudowane, własne, edytor etapów i generator paczek AI.
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
@@ -8,16 +9,6 @@ import '../models.dart';
 import '../state.dart';
 import '../widgets.dart';
 import 'workout.dart';
-
-String _plSegments(int n) {
-  if (n == 1) return '1 etap';
-  final mod10 = n % 10;
-  final mod100 = n % 100;
-  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) {
-    return '$n etapy';
-  }
-  return '$n etapów';
-}
 
 class ProgramsScreen extends StatelessWidget {
   const ProgramsScreen({super.key});
@@ -120,6 +111,7 @@ class _AiPackSheetState extends State<_AiPackSheet> {
 
   Future<void> _generate() async {
     final settings = widget.parentContext.read<SettingsStore>();
+    final history = widget.parentContext.read<HistoryStore>();
     final key = _keyCtrl.text.trim();
     if (key != settings.aiApiKey) {
       settings.setAi(apiKey: key);
@@ -129,6 +121,16 @@ class _AiPackSheetState extends State<_AiPackSheet> {
       _error = null;
     });
     try {
+      final ctx = buildCompactAiContext(
+        history.sessions,
+        weightKg: settings.weightKg,
+        heightCm: settings.heightCm,
+        age: settings.age,
+        speedLimit: settings.speedLimit,
+        manualInclineEnabled: settings.manualInclineEnabled,
+        manualInclinePct: settings.manualInclinePct,
+        streakDays: history.streakDays,
+      );
       final list = await generateWorkoutPack(
         provider: settings.aiProvider,
         apiKey: key,
@@ -139,6 +141,7 @@ class _AiPackSheetState extends State<_AiPackSheet> {
         speedLimit: settings.speedLimit,
         manualIncline: settings.manualInclineEnabled,
         manualInclinePct: settings.manualInclinePct,
+        compactHistoryContext: ctx,
       );
       if (!mounted) return;
       setState(() {
@@ -163,7 +166,7 @@ class _AiPackSheetState extends State<_AiPackSheet> {
       SnackBar(
         content: Text(
           tx(
-            'Dodano paczkę: $added treningów!',
+            'Dodano paczkę: $added ${plPlural(added, 'trening', 'treningi', 'treningów')}!',
             'Added workout pack: $added workouts!',
           ),
         ),
@@ -201,9 +204,9 @@ class _AiPackSheetState extends State<_AiPackSheet> {
               const SizedBox(height: 4),
               Text(
                 tx(
-                  'Limit prędkości: ${settings.speedLimit.toStringAsFixed(0)} km/h'
+                  'Limit: ${settings.speedLimit.toStringAsFixed(0)} km/h · AI uwzględni Twoją historię i parametry profilu'
                       '${settings.manualInclineEnabled ? ' · stałe nachylenie ${settings.manualInclinePct.toStringAsFixed(1)}%' : ''}',
-                  'Speed limit: ${settings.speedLimit.toStringAsFixed(0)} km/h'
+                  'Limit: ${settings.speedLimit.toStringAsFixed(0)} km/h · AI uses your compact history & profile'
                       '${settings.manualInclineEnabled ? ' · fixed incline ${settings.manualInclinePct.toStringAsFixed(1)}%' : ''}',
                 ),
                 style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
@@ -530,7 +533,7 @@ class _ProgramDetailSheetState extends State<_ProgramDetailSheet> {
                   label: Text(
                     isEn
                         ? '${p.segments.length} ${p.segments.length == 1 ? 'segment' : 'segments'}'
-                        : _plSegments(p.segments.length),
+                        : '${p.segments.length} ${plPlural(p.segments.length, 'etap', 'etapy', 'etapów')}',
                   ),
                 ),
               ],
@@ -715,7 +718,7 @@ class _ProgramEditorState extends State<ProgramEditor> {
                           selected: p.segments[i].endSpeed != null,
                           onSelected: (v) => setState(() {
                             p.segments[i].endSpeed = v
-                                ? (p.segments[i].speed + 2.0).clamp(1.0, 20.0)
+                                ? (p.segments[i].speed + 2.0).clamp(1.0, 25.0)
                                 : null;
                           }),
                         ),
@@ -768,11 +771,11 @@ class _ProgramEditorState extends State<ProgramEditor> {
                           value: p.segments[i].speed.toStringAsFixed(1),
                           onMinus: () => setState(
                             () => p.segments[i].speed =
-                                (p.segments[i].speed - 0.5).clamp(1.0, 20.0),
+                                (p.segments[i].speed - 0.5).clamp(1.0, 25.0),
                           ),
                           onPlus: () => setState(
                             () => p.segments[i].speed =
-                                (p.segments[i].speed + 0.5).clamp(1.0, 20.0),
+                                (p.segments[i].speed + 0.5).clamp(1.0, 25.0),
                           ),
                         ),
                         if (p.segments[i].endSpeed != null)
@@ -784,14 +787,14 @@ class _ProgramEditorState extends State<ProgramEditor> {
                               () => p.segments[i].endSpeed =
                                   (p.segments[i].endSpeed! - 0.5).clamp(
                                     1.0,
-                                    20.0,
+                                    25.0,
                                   ),
                             ),
                             onPlus: () => setState(
                               () => p.segments[i].endSpeed =
                                   (p.segments[i].endSpeed! + 0.5).clamp(
                                     1.0,
-                                    20.0,
+                                    25.0,
                                   ),
                             ),
                           ),
@@ -902,9 +905,9 @@ class _IntervalDialogState extends State<_IntervalDialog> {
               label: 'km/h',
               value: fast.toStringAsFixed(1),
               onMinus: () =>
-                  setState(() => fast = (fast - 0.5).clamp(1.0, 20.0)),
+                  setState(() => fast = (fast - 0.5).clamp(1.0, 25.0)),
               onPlus: () =>
-                  setState(() => fast = (fast + 0.5).clamp(1.0, 20.0)),
+                  setState(() => fast = (fast + 0.5).clamp(1.0, 25.0)),
             ),
           ),
           row(
@@ -926,9 +929,9 @@ class _IntervalDialogState extends State<_IntervalDialog> {
               label: 'km/h',
               value: slow.toStringAsFixed(1),
               onMinus: () =>
-                  setState(() => slow = (slow - 0.5).clamp(1.0, 20.0)),
+                  setState(() => slow = (slow - 0.5).clamp(1.0, 25.0)),
               onPlus: () =>
-                  setState(() => slow = (slow + 0.5).clamp(1.0, 20.0)),
+                  setState(() => slow = (slow + 0.5).clamp(1.0, 25.0)),
             ),
           ),
           row(

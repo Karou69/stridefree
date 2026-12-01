@@ -1,3 +1,4 @@
+// Rozwijane panele szczegółów metryk (tor 400 m, ranking na żywo, spalone kalorie, tempo, kroki, wznios, tętno).
 import 'dart:math' as math;
 import 'dart:ui' show PathMetric;
 
@@ -6,9 +7,10 @@ import 'package:flutter/services.dart';
 
 import 'l10n.dart';
 import 'models.dart';
+import 'ranking.dart';
 import 'widgets.dart';
 
-enum MetricDetail { track, calories, pace, steps, elevation, heartRate }
+enum MetricDetail { track, calories, pace, steps, elevation, heartRate, ranking }
 
 class MetricDetailPanel extends StatelessWidget {
   final MetricDetail detail;
@@ -24,6 +26,9 @@ class MetricDetailPanel extends StatelessWidget {
   final int maxHr;
   final int hrZone;
   final double heightCm;
+  final int stepGoal;
+  final LiveRaceEngine? race;
+  final ValueChanged<int>? onSelectStepGoal;
   final VoidCallback onClose;
 
   const MetricDetailPanel({
@@ -41,6 +46,9 @@ class MetricDetailPanel extends StatelessWidget {
     required this.maxHr,
     required this.hrZone,
     required this.heightCm,
+    this.stepGoal = 10000,
+    this.race,
+    this.onSelectStepGoal,
     required this.onClose,
   });
 
@@ -57,6 +65,16 @@ class MetricDetailPanel extends StatelessWidget {
 
     final cs = Theme.of(context).colorScheme;
     final (icon, title, body) = switch (detail) {
+      MetricDetail.ranking => (
+        Icons.emoji_events,
+        tx('Ranking · wyścig na żywo', 'Ranking · live race'),
+        race != null
+            ? LiveRankingDetail(race: race!)
+            : Text(
+                tx('Brak aktywnego wyścigu.', 'No active race.'),
+                style: TextStyle(color: cs.onSurfaceVariant),
+              ),
+      ),
       MetricDetail.calories => (
         Icons.local_fire_department,
         tx('Spalanie · ekwiwalenty', 'Burn · food equivalents'),
@@ -69,7 +87,7 @@ class MetricDetailPanel extends StatelessWidget {
       ),
       MetricDetail.steps => (
         Icons.directions_walk,
-        tx('Kroki · kadencja i krok', 'Steps · cadence & stride'),
+        tx('Kroki · kadencja i cele', 'Steps · cadence & goals'),
         _stepsBody(cs),
       ),
       MetricDetail.elevation => (
@@ -274,12 +292,22 @@ class MetricDetailPanel extends StatelessWidget {
   }
 
   Widget _stepsBody(ColorScheme cs) {
-    final strideM = speedKmh >= 0.5 ? strideLengthM(heightCm, speedKmh) : 0.0;
+    final strideM = speedKmh >= 0.5
+        ? strideLengthM(heightCm, speedKmh, inclinePct: inclinePct)
+        : 0.0;
     final liveSpm = (speedKmh >= 0.5 && strideM > 0)
         ? ((speedKmh / 3.6) / strideM * 60).round()
         : 0;
     final avgSpm = elapsedSec >= 10 ? (steps / (elapsedSec / 60)).round() : 0;
-    final pct10k = (steps / 10000).clamp(0.0, 1.0);
+    final safeGoal = stepGoal < 1000 ? 10000 : stepGoal;
+    final pctGoal = (steps / safeGoal).clamp(0.0, 1.0);
+    final left = safeGoal - steps;
+    final etaSec = (left > 0 && liveSpm > 0)
+        ? (left / liveSpm * 60).round()
+        : null;
+    const goalChoices = [3000, 5000, 8000, 10000, 15000, 20000];
+    final strideLabel = strideM > 0 ? '${(strideM * 100).round()} cm' : '—';
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -302,15 +330,32 @@ class MetricDetailPanel extends StatelessWidget {
         ),
         const SizedBox(height: 6),
         Text(
-          '${tx('Długość kroku', 'Stride length')}: ${(strideM * 100).round()} cm · ${tx('Cel 10 000', '10k goal')}: ${(pct10k * 100).round()}%',
+          '${tx('Długość kroku', 'Stride length')}: $strideLabel · ${tx('Cel', 'Goal')} ${fmtSteps(safeGoal)}: ${(pctGoal * 100).round()}%'
+          '${etaSec != null ? ' (~${fmtDuration(etaSec)})' : left <= 0 ? ' ✓' : ''}',
           style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
         ),
         const SizedBox(height: 6),
         LinearProgressIndicator(
-          value: pct10k,
+          value: pctGoal,
           minHeight: 7,
           borderRadius: BorderRadius.circular(4),
         ),
+        if (onSelectStepGoal != null) ...[
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 6,
+            runSpacing: 4,
+            children: [
+              for (final g in goalChoices)
+                ChoiceChip(
+                  visualDensity: VisualDensity.compact,
+                  label: Text('${g ~/ 1000}k'),
+                  selected: safeGoal == g,
+                  onSelected: (_) => onSelectStepGoal!(g),
+                ),
+            ],
+          ),
+        ],
       ],
     );
   }
@@ -386,7 +431,9 @@ class MetricDetailPanel extends StatelessWidget {
               ),
             ),
             Text(
-              hrZone > 0 ? '${tx('Strefa', 'Zone')} $hrZone · ${zoneNames[hrZone]}' : '—',
+              hrZone > 0
+                  ? '${tx('Strefa', 'Zone')} $hrZone · ${zoneNames[hrZone]}'
+                  : '—',
               style: TextStyle(fontSize: 13, color: cs.onSurfaceVariant),
             ),
           ],
@@ -416,7 +463,9 @@ class MetricDetailPanel extends StatelessWidget {
                         ),
                       ),
                       Text(
-                        '${(maxHr * (0.4 + z * 0.1)).round()}+',
+                        z == 1
+                            ? '<${(maxHr * 0.6).round()}'
+                            : '${(maxHr * (0.4 + z * 0.1)).round()}+',
                         style: TextStyle(
                           fontSize: 10,
                           color: z == hrZone ? Colors.black87 : Colors.white54,
@@ -586,14 +635,12 @@ class _Track400ViewState extends State<Track400View> {
                           Text(
                             isEn
                                 ? (laps == 1 ? 'LAP' : 'LAPS')
-                                : (laps == 1
-                                      ? 'OKRĄŻENIE'
-                                      : (laps % 10 >= 2 &&
-                                            laps % 10 <= 4 &&
-                                            (laps % 100 < 12 ||
-                                                laps % 100 > 14))
-                                      ? 'OKRĄŻENIA'
-                                      : 'OKRĄŻEŃ'),
+                                : plPlural(
+                                    laps,
+                                    'OKRĄŻENIE',
+                                    'OKRĄŻENIA',
+                                    'OKRĄŻEŃ',
+                                  ),
                             style: TextStyle(
                               fontSize: 13,
                               fontWeight: FontWeight.w800,
@@ -638,6 +685,29 @@ class _TrackGeometry {
   late Path trackPath;
   late PathMetric metric;
   List<(Offset, Offset)> ticks = const [];
+
+  Color? cachedColor;
+  late Paint glowPaint;
+  late Paint activePaint;
+  late Paint haloPaint;
+  late Paint dotPaint;
+
+  void ensureAccent(Color accent) {
+    if (cachedColor == accent) return;
+    cachedColor = accent;
+    glowPaint = Paint()
+      ..color = accent.withValues(alpha: 0.28)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = trackWidth + 4
+      ..strokeCap = StrokeCap.round;
+    activePaint = Paint()
+      ..color = accent
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = trackWidth - 4
+      ..strokeCap = StrokeCap.round;
+    haloPaint = Paint()..color = accent.withValues(alpha: 0.35);
+    dotPaint = Paint()..color = accent;
+  }
 
   void ensure(Size s) {
     if (size == s) return;
@@ -737,6 +807,7 @@ class _TrackPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     geo.ensure(size);
     if (geo.totalLen <= 0) return;
+    geo.ensureAccent(accentColor);
 
     canvas.drawRRect(geo.trackRect, _basePaint);
     canvas.drawRRect(geo.innerLineRect, _linePaint);
@@ -746,22 +817,8 @@ class _TrackPainter extends CustomPainter {
     final activeLen = geo.totalLen * progress;
     if (activeLen > 0.5) {
       final activePath = geo.metric.extractPath(0, activeLen);
-      canvas.drawPath(
-        activePath,
-        Paint()
-          ..color = accentColor.withValues(alpha: 0.28)
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = _TrackGeometry.trackWidth + 4
-          ..strokeCap = StrokeCap.round,
-      );
-      canvas.drawPath(
-        activePath,
-        Paint()
-          ..color = accentColor
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = _TrackGeometry.trackWidth - 4
-          ..strokeCap = StrokeCap.round,
-      );
+      canvas.drawPath(activePath, geo.glowPaint);
+      canvas.drawPath(activePath, geo.activePaint);
     }
 
     for (final (a, b) in geo.ticks) {
@@ -790,13 +847,9 @@ class _TrackPainter extends CustomPainter {
     final runnerTangent = geo.metric.getTangentForOffset(activeLen);
     if (runnerTangent != null) {
       final pos = runnerTangent.position;
-      canvas.drawCircle(
-        pos,
-        11,
-        Paint()..color = accentColor.withValues(alpha: 0.35),
-      );
+      canvas.drawCircle(pos, 11, geo.haloPaint);
       canvas.drawCircle(pos, 7, _whiteFill);
-      canvas.drawCircle(pos, 4.5, Paint()..color = accentColor);
+      canvas.drawCircle(pos, 4.5, geo.dotPaint);
     }
   }
 

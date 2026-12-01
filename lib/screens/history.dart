@@ -1,25 +1,18 @@
-// Historia i statystyki treningów.
+// Historia, statystyki, rekordy i podsumowanie po treningu (z wykresem Prędkość vs Tętno, rankingiem i analizą AI).
+import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../ai_generator.dart';
+import '../hr_processor.dart';
 import '../l10n.dart';
 import '../models.dart';
+import '../ranking.dart';
 import '../state.dart';
 import '../stats.dart';
+import '../track_view.dart';
 import '../widgets.dart';
 import 'import.dart';
-
-String _plWorkoutsCount(int n) {
-  if (n == 1) return '1 trening';
-  final mod10 = n % 10;
-  final mod100 = n % 100;
-  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) {
-    return '$n treningi';
-  }
-  return '$n treningów';
-}
-
-String _plDaysCount(int n) => n == 1 ? '1 dzień' : '$n dni';
 
 String fmtDate(DateTime d) {
   final month = monthShort[d.month - 1];
@@ -35,7 +28,7 @@ String _fmtMetric(Metric m, double v) => switch (m) {
   Metric.calories => '${v.round()} kcal',
   Metric.count => isEn
       ? '${v.round()} ${v.round() == 1 ? 'workout' : 'workouts'}'
-      : _plWorkoutsCount(v.round()),
+      : '${v.round()} ${plPlural(v.round(), 'trening', 'treningi', 'treningów')}',
 };
 
 class HistoryScreen extends StatefulWidget {
@@ -52,27 +45,22 @@ class _HistoryScreenState extends State<HistoryScreen> {
 
   Period? _lastPeriod;
   int? _lastOffset;
-  int? _lastSessionCount;
-  String? _lastFirstId;
+  int? _lastRevision;
   bool? _lastIsEn;
   PeriodStats? _cachedSt;
   PeriodStats? _cachedPrev;
 
-  void _ensureStats(List<WorkoutSession> sessions) {
-    final count = sessions.length;
-    final firstId = count > 0 ? sessions.first.id : null;
+  void _ensureStats(List<WorkoutSession> sessions, int revision) {
     if (_cachedSt != null &&
         _lastPeriod == period &&
         _lastOffset == offset &&
-        _lastSessionCount == count &&
-        _lastFirstId == firstId &&
+        _lastRevision == revision &&
         _lastIsEn == isEn) {
       return;
     }
     _lastPeriod = period;
     _lastOffset = offset;
-    _lastSessionCount = count;
-    _lastFirstId = firstId;
+    _lastRevision = revision;
     _lastIsEn = isEn;
     _cachedSt = computePeriod(sessions, period, offset);
     _cachedPrev = period == Period.all
@@ -83,14 +71,18 @@ class _HistoryScreenState extends State<HistoryScreen> {
   @override
   Widget build(BuildContext context) {
     final h = context.watch<HistoryStore>();
+    final runnerName = context.select<SettingsStore, String>(
+      (s) => s.runnerName,
+    );
     final cs = Theme.of(context).colorScheme;
-    _ensureStats(h.sessions);
+    _ensureStats(h.sessions, h.revision);
     final st = _cachedSt!;
     final prev = _cachedPrev;
     final canGoBack =
         period != Period.all &&
         h.sessions.any((s) => s.start.isBefore(st.start));
     final best = h.longestRun;
+    final league = computeLeagueInfo(h.sessions, userName: runnerName);
 
     final ongoing = offset == 0 && period != Period.all;
     final span = DateTime.now().difference(st.start);
@@ -131,6 +123,21 @@ class _HistoryScreenState extends State<HistoryScreen> {
     return Scaffold(
       appBar: AppBar(
         title: Text(tx('Historia i statystyki', 'History & Statistics')),
+        actions: [
+          TextButton.icon(
+            icon: const Icon(Icons.emoji_events_outlined),
+            label: Text(tx('Liga', 'League')),
+            onPressed: () => Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (_) => LeaderboardScreen(
+                  sessions: h.sessions,
+                  userName: runnerName,
+                ),
+              ),
+            ),
+          ),
+        ],
       ),
       body: CustomScrollView(
         slivers: [
@@ -289,7 +296,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
                         value: '${st.activeDays}',
                         unit: isEn
                             ? 'days'
-                            : (st.activeDays == 1 ? 'dzień' : 'dni'),
+                            : plPlural(st.activeDays, 'dzień', 'dni', 'dni'),
                         icon: Icons.event_available,
                       ),
                       MetricTile(
@@ -312,7 +319,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
                               label: tx('Seria', 'Streak'),
                               value: isEn
                                   ? '${h.streakDays} ${h.streakDays == 1 ? 'day' : 'days'}'
-                                  : _plDaysCount(h.streakDays),
+                                  : '${h.streakDays} ${plPlural(h.streakDays, 'dzień', 'dni', 'dni')}',
                             ),
                           ),
                           Expanded(
@@ -335,11 +342,41 @@ class _HistoryScreenState extends State<HistoryScreen> {
                       ),
                     ),
                   ),
+                  const SizedBox(height: 8),
+                  Card(
+                    clipBehavior: Clip.antiAlias,
+                    child: ListTile(
+                      leading: Text(
+                        league.tierBadge,
+                        style: const TextStyle(fontSize: 26),
+                      ),
+                      title: Text(
+                        '${league.tierName} · #${league.rankInLeague}/${league.leagueSize}',
+                        style: const TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                      subtitle: Text(
+                        tx(
+                          'Zobacz tabelę ligi tygodnia i rekordy 1–10 km',
+                          'View weekly league standings & 1–10 km PRs',
+                        ),
+                      ),
+                      trailing: const Icon(Icons.chevron_right),
+                      onTap: () => Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => LeaderboardScreen(
+                            sessions: h.sessions,
+                            userName: runnerName,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
                   const SizedBox(height: 16),
                   Text(
                     isEn
                         ? '${st.title} · ${st.count} ${st.count == 1 ? 'workout' : 'workouts'}'
-                        : '${st.title} · ${_plWorkoutsCount(st.count)}',
+                        : '${st.title} · ${st.count} ${plPlural(st.count, 'trening', 'treningi', 'treningów')}',
                     style: Theme.of(context).textTheme.titleMedium,
                   ),
                   const SizedBox(height: 4),
@@ -438,13 +475,31 @@ class _SessionTile extends StatelessWidget {
         contentPadding: EdgeInsets.zero,
         leading: CircleAvatar(
           backgroundColor: cs.primaryContainer,
-          child: Icon(Icons.directions_run, color: cs.onPrimaryContainer),
+          child: Icon(
+            s.aiCoached ? Icons.auto_awesome : Icons.directions_run,
+            color: cs.onPrimaryContainer,
+          ),
         ),
         title: Text(
           '${s.distanceKm.toStringAsFixed(2)} km · ${fmtDuration(s.durationSec)}',
         ),
         subtitle: Text('${s.title} · ${fmtDate(s.start)}'),
-        trailing: Text('${s.kcal.toStringAsFixed(0)} kcal'),
+        trailing: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            Text('${s.kcal.toStringAsFixed(0)} kcal'),
+            if (s.rankPlace != null && s.rankTotal != null)
+              Text(
+                '🏆 #${s.rankPlace}/${s.rankTotal}',
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                  color: cs.primary,
+                ),
+              ),
+          ],
+        ),
         onTap: () => Navigator.push(
           context,
           MaterialPageRoute(builder: (_) => SessionDetailScreen(session: s)),
@@ -454,7 +509,7 @@ class _SessionTile extends StatelessWidget {
   }
 }
 
-class SessionDetailScreen extends StatelessWidget {
+class SessionDetailScreen extends StatefulWidget {
   final WorkoutSession session;
   final bool isSummary;
   const SessionDetailScreen({
@@ -464,14 +519,97 @@ class SessionDetailScreen extends StatelessWidget {
   });
 
   @override
+  State<SessionDetailScreen> createState() => _SessionDetailScreenState();
+}
+
+class _SessionDetailScreenState extends State<SessionDetailScreen> {
+  late WorkoutSession _session;
+  MetricDetail? _activeDetail;
+  late bool _applyLagShift;
+  bool _aiBusy = false;
+  String? _aiError;
+
+  @override
+  void initState() {
+    super.initState();
+    _session = widget.session;
+    _applyLagShift = widget.session.hrFromExternalBand;
+  }
+
+  Future<void> _analyzeWithAi() async {
+    final settings = context.read<SettingsStore>();
+    final history = context.read<HistoryStore>();
+    setState(() {
+      _aiBusy = true;
+      _aiError = null;
+    });
+    try {
+      final ctx = buildCompactAiContext(
+        history.sessions,
+        weightKg: settings.weightKg,
+        heightCm: settings.heightCm,
+        age: settings.age,
+        speedLimit: settings.speedLimit,
+        manualInclineEnabled: settings.manualInclineEnabled,
+        manualInclinePct: settings.manualInclinePct,
+        streakDays: history.streakDays,
+      );
+      final text = await analyzeWorkoutWithAi(
+        provider: settings.aiProvider,
+        apiKey: settings.aiApiKey,
+        model: settings.aiModel,
+        baseUrl: settings.aiBaseUrl,
+        s: _session,
+        compactHistoryContext: ctx,
+      );
+      if (!mounted) return;
+      final updated = _session.copyWith(aiSummary: text);
+      history.updateSession(updated);
+      setState(() {
+        _session = updated;
+        _aiBusy = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _aiError = e.toString().replaceFirst('Exception: ', '');
+        _aiBusy = false;
+      });
+    }
+  }
+
+  Widget _tap(MetricDetail d, Widget child) => GestureDetector(
+    behavior: HitTestBehavior.opaque,
+    onTap: () => setState(() => _activeDetail = d),
+    child: child,
+  );
+
+  @override
   Widget build(BuildContext context) {
-    final s = session;
+    final s = _session;
+    final settings = context.watch<SettingsStore>();
     final cs = Theme.of(context).colorScheme;
-    final hrVals = s.hrSamples.map((e) => e.toDouble()).toList();
+    final shiftedHrs = _applyLagShift
+        ? alignOpticalHrSamples(s.hrSamples, shiftSamples: 1)
+        : s.hrSamples;
+    final hrVals = shiftedHrs.map((e) => e.toDouble()).toList();
     final hasHr = hrVals.any((v) => v > 0);
+    final speedVsHr = hasHr
+        ? computeSpeedVsHr(
+            s.speedSamples,
+            s.hrSamples,
+            shiftSamples: _applyLagShift ? 1 : 0,
+          )
+        : const <({double speedKmh, double avgHr})>[];
+    final avgIncline = s.distanceKm >= 0.01
+        ? s.elevationM / (s.distanceKm * 10)
+        : 0.0;
+
     return Scaffold(
       appBar: AppBar(
-        title: Text(isSummary ? tx('Dobra robota!', 'Nice work!') : s.title),
+        title: Text(
+          widget.isSummary ? tx('Dobra robota!', 'Nice work!') : s.title,
+        ),
         actions: [
           IconButton(
             tooltip: tx(
@@ -493,89 +631,210 @@ class SessionDetailScreen extends StatelessWidget {
                 fmtDate(s.start),
                 style: TextStyle(color: cs.onSurfaceVariant),
               ),
-              if (isSummary)
+              if (widget.isSummary)
                 Text(s.title, style: Theme.of(context).textTheme.titleLarge),
               const SizedBox(height: 12),
-              GridView(
-                gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-                  maxCrossAxisExtent: 150,
-                  mainAxisExtent: 80,
-                  mainAxisSpacing: 8,
-                  crossAxisSpacing: 8,
+              if (_activeDetail != null) ...[
+                MetricDetailPanel(
+                  detail: _activeDetail!,
+                  distanceM: s.distanceKm * 1000,
+                  speedKmh: s.avgSpeed,
+                  kcal: s.kcal,
+                  elapsedSec: s.durationSec,
+                  steps: s.steps ?? 0,
+                  stepsEstimated: s.stepsEstimated,
+                  elevationM: s.elevationM,
+                  inclinePct: avgIncline,
+                  hr: s.avgHr,
+                  maxHr: settings.maxHr,
+                  hrZone: settings.hrZone(s.avgHr),
+                  heightCm: settings.heightCm,
+                  stepGoal: settings.stepGoal,
+                  onSelectStepGoal: settings.setStepGoal,
+                  onClose: () => setState(() => _activeDetail = null),
                 ),
-                shrinkWrap: true,
-                physics: const NeverScrollableScrollPhysics(),
-                children: [
-                  MetricTile(
-                    label: tx('Dystans', 'Distance'),
-                    value: s.distanceKm.toStringAsFixed(2),
-                    unit: 'km',
-                    icon: Icons.straighten,
+                const SizedBox(height: 12),
+              ] else
+                GridView(
+                  gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+                    maxCrossAxisExtent: 150,
+                    mainAxisExtent: 80,
+                    mainAxisSpacing: 8,
+                    crossAxisSpacing: 8,
                   ),
-                  MetricTile(
-                    label: tx('Czas', 'Time'),
-                    value: fmtDuration(s.durationSec),
-                    icon: Icons.timer,
+                  shrinkWrap: true,
+                  physics: const NeverScrollableScrollPhysics(),
+                  children: [
+                    _tap(
+                      MetricDetail.track,
+                      MetricTile(
+                        label: tx('Dystans · tor', 'Distance · track'),
+                        value: s.distanceKm.toStringAsFixed(2),
+                        unit: 'km',
+                        icon: Icons.stadium_outlined,
+                      ),
+                    ),
+                    MetricTile(
+                      label: tx('Czas', 'Time'),
+                      value: fmtDuration(s.durationSec),
+                      icon: Icons.timer,
+                    ),
+                    _tap(
+                      MetricDetail.calories,
+                      MetricTile(
+                        label: tx('Kalorie · jedz.', 'Calories · info'),
+                        value: s.kcal.toStringAsFixed(0),
+                        unit: 'kcal',
+                        icon: Icons.local_fire_department,
+                      ),
+                    ),
+                    _tap(
+                      MetricDetail.steps,
+                      MetricTile(
+                        label: tx('Kroki · cele', 'Steps · goals'),
+                        value: s.steps == null
+                            ? '--'
+                            : fmtSteps(s.steps!, estimated: s.stepsEstimated),
+                        icon: Icons.directions_walk,
+                      ),
+                    ),
+                    MetricTile(
+                      label: tx('Śr. prędkość', 'Avg speed'),
+                      value: s.avgSpeed.toStringAsFixed(1),
+                      unit: 'km/h',
+                      icon: Icons.speed,
+                    ),
+                    _tap(
+                      MetricDetail.pace,
+                      MetricTile(
+                        label: tx('Śr. tempo · prog.', 'Avg pace · splits'),
+                        value: fmtPace(s.paceMinPerKm),
+                        unit: '/km',
+                        icon: Icons.av_timer,
+                      ),
+                    ),
+                    MetricTile(
+                      label: tx('Maks. prędkość', 'Max speed'),
+                      value: s.maxSpeed.toStringAsFixed(1),
+                      unit: 'km/h',
+                      icon: Icons.bolt,
+                    ),
+                    _tap(
+                      MetricDetail.heartRate,
+                      MetricTile(
+                        label: tx('Śr. tętno · strefy', 'Avg HR · zones'),
+                        value: s.avgHr?.toString() ?? '--',
+                        unit: 'bpm',
+                        icon: Icons.favorite,
+                      ),
+                    ),
+                    MetricTile(
+                      label: tx('Maks. tętno', 'Max HR'),
+                      value: s.maxHr?.toString() ?? '--',
+                      unit: 'bpm',
+                      icon: Icons.monitor_heart,
+                    ),
+                    _tap(
+                      MetricDetail.elevation,
+                      MetricTile(
+                        label: tx('Wznios · piętra', 'Elev. · floors'),
+                        value: s.elevationM.toStringAsFixed(0),
+                        unit: 'm',
+                        icon: Icons.landscape,
+                      ),
+                    ),
+                    MetricTile(
+                      label: tx('Śr. nachylenie', 'Avg incline'),
+                      value: avgIncline.toStringAsFixed(1),
+                      unit: '%',
+                      icon: Icons.terrain,
+                    ),
+                    if (s.rankPlace != null && s.rankTotal != null)
+                      MetricTile(
+                        label: tx('Miejsce w stawce', 'Race rank'),
+                        value: '#${s.rankPlace}',
+                        unit: '/ ${s.rankTotal}',
+                        icon: Icons.emoji_events,
+                        color: cs.primary,
+                      ),
+                  ],
+                ),
+
+              // ------- Karta analizy trenera AI -------
+              const SizedBox(height: 16),
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Row(
+                        children: [
+                          Icon(Icons.auto_awesome, size: 18, color: cs.primary),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              tx('Wskazówki trenera AI', 'AI Coach Feedback'),
+                              style: Theme.of(context).textTheme.titleMedium,
+                            ),
+                          ),
+                          if (s.aiSummary != null && !_aiBusy)
+                            IconButton(
+                              tooltip: tx('Odśwież analizę', 'Regenerate'),
+                              icon: const Icon(Icons.refresh, size: 18),
+                              onPressed: _analyzeWithAi,
+                            ),
+                        ],
+                      ),
+                      if (s.aiSummary != null) ...[
+                        const SizedBox(height: 6),
+                        Text(
+                          s.aiSummary!,
+                          style: const TextStyle(height: 1.4),
+                        ),
+                      ] else ...[
+                        const SizedBox(height: 6),
+                        Text(
+                          tx(
+                            'Krótka ocena treningu, regeneracji i propozycja kolejnego biegu na podstawie Twojej historii (ok. 250 tokenów).',
+                            'Concise workout & recovery analysis based on your history (~250 tokens).',
+                          ),
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            color: cs.onSurfaceVariant,
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        FilledButton.tonalIcon(
+                          icon: _aiBusy
+                              ? const SizedBox(
+                                  width: 16,
+                                  height: 16,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
+                                )
+                              : const Icon(Icons.psychology),
+                          label: Text(
+                            _aiBusy
+                                ? tx('Analizowanie…', 'Analyzing…')
+                                : tx('Analizuj trening (AI)', 'Analyze with AI'),
+                          ),
+                          onPressed: _aiBusy ? null : _analyzeWithAi,
+                        ),
+                      ],
+                      if (_aiError != null) ...[
+                        const SizedBox(height: 6),
+                        Text(
+                          _aiError!,
+                          style: TextStyle(fontSize: 12, color: cs.error),
+                        ),
+                      ],
+                    ],
                   ),
-                  MetricTile(
-                    label: tx('Kalorie', 'Calories'),
-                    value: s.kcal.toStringAsFixed(0),
-                    unit: 'kcal',
-                    icon: Icons.local_fire_department,
-                  ),
-                  MetricTile(
-                    label: tx('Kroki', 'Steps'),
-                    value: s.steps == null
-                        ? '--'
-                        : fmtSteps(s.steps!, estimated: s.stepsEstimated),
-                    icon: Icons.directions_walk,
-                  ),
-                  MetricTile(
-                    label: tx('Śr. prędkość', 'Avg speed'),
-                    value: s.avgSpeed.toStringAsFixed(1),
-                    unit: 'km/h',
-                    icon: Icons.speed,
-                  ),
-                  MetricTile(
-                    label: tx('Śr. tempo', 'Avg pace'),
-                    value: fmtPace(s.paceMinPerKm),
-                    unit: '/km',
-                    icon: Icons.av_timer,
-                  ),
-                  MetricTile(
-                    label: tx('Maks. prędkość', 'Max speed'),
-                    value: s.maxSpeed.toStringAsFixed(1),
-                    unit: 'km/h',
-                    icon: Icons.bolt,
-                  ),
-                  MetricTile(
-                    label: tx('Śr. tętno', 'Avg HR'),
-                    value: s.avgHr?.toString() ?? '--',
-                    unit: 'bpm',
-                    icon: Icons.favorite,
-                  ),
-                  MetricTile(
-                    label: tx('Maks. tętno', 'Max HR'),
-                    value: s.maxHr?.toString() ?? '--',
-                    unit: 'bpm',
-                    icon: Icons.monitor_heart,
-                  ),
-                  MetricTile(
-                    label: tx('Wznios', 'Elevation'),
-                    value: s.elevationM.toStringAsFixed(0),
-                    unit: 'm',
-                    icon: Icons.landscape,
-                  ),
-                  MetricTile(
-                    label: tx('Śr. nachylenie', 'Avg incline'),
-                    value: s.distanceKm >= 0.01
-                        ? (s.elevationM / (s.distanceKm * 10)).toStringAsFixed(1)
-                        : '0.0',
-                    unit: '%',
-                    icon: Icons.terrain,
-                  ),
-                ],
+                ),
               ),
+
               const SizedBox(height: 20),
               Text(
                 tx('Prędkość (km/h)', 'Speed (km/h)'),
@@ -589,9 +848,21 @@ class SessionDetailScreen extends StatelessWidget {
               ),
               if (hasHr) ...[
                 const SizedBox(height: 20),
-                Text(
-                  tx('Tętno (bpm)', 'Heart rate (bpm)'),
-                  style: Theme.of(context).textTheme.titleMedium,
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        tx('Tętno (bpm)', 'Heart rate (bpm)'),
+                        style: Theme.of(context).textTheme.titleMedium,
+                      ),
+                    ),
+                    FilterChip(
+                      visualDensity: VisualDensity.compact,
+                      label: Text(tx('Korekta opaski (-5 s)', 'Lag shift (-5s)')),
+                      selected: _applyLagShift,
+                      onSelected: (v) => setState(() => _applyLagShift = v),
+                    ),
+                  ],
                 ),
                 const SizedBox(height: 8),
                 SampleLineChart(
@@ -599,8 +870,17 @@ class SessionDetailScreen extends StatelessWidget {
                   color: Colors.redAccent,
                   unit: 'bpm',
                 ),
+                if (speedVsHr.length >= 2) ...[
+                  const SizedBox(height: 20),
+                  Text(
+                    tx('Prędkość a tętno', 'Speed vs Heart Rate'),
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
+                  const SizedBox(height: 8),
+                  _SpeedVsHrChart(points: speedVsHr),
+                ],
               ],
-              if (isSummary) ...[
+              if (widget.isSummary) ...[
                 const SizedBox(height: 24),
                 FilledButton(
                   onPressed: () => Navigator.of(context).pop(),
@@ -610,6 +890,108 @@ class SessionDetailScreen extends StatelessWidget {
                   ),
                 ),
               ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SpeedVsHrChart extends StatelessWidget {
+  final List<({double speedKmh, double avgHr})> points;
+  const _SpeedVsHrChart({required this.points});
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    var minX = points.first.speedKmh;
+    var maxX = points.last.speedKmh;
+    if (maxX <= minX) {
+      minX -= 0.5;
+      maxX += 0.5;
+    }
+    var minY = points.map((p) => p.avgHr).reduce((a, b) => a < b ? a : b) - 8;
+    var maxY = points.map((p) => p.avgHr).reduce((a, b) => a > b ? a : b) + 8;
+    if (maxY - minY < 10) {
+      minY -= 5;
+      maxY += 5;
+    }
+    return RepaintBoundary(
+      child: SizedBox(
+        height: 170,
+        child: LineChart(
+          LineChartData(
+            minX: minX,
+            maxX: maxX,
+            minY: minY.clamp(40, 220),
+            maxY: maxY.clamp(60, 230),
+            gridData: FlGridData(
+              drawVerticalLine: false,
+              getDrawingHorizontalLine: (_) => FlLine(
+                color: cs.outlineVariant.withValues(alpha: 0.35),
+                strokeWidth: 1,
+              ),
+            ),
+            borderData: FlBorderData(show: false),
+            titlesData: FlTitlesData(
+              topTitles: const AxisTitles(
+                sideTitles: SideTitles(showTitles: false),
+              ),
+              rightTitles: const AxisTitles(
+                sideTitles: SideTitles(showTitles: false),
+              ),
+              leftTitles: AxisTitles(
+                sideTitles: SideTitles(
+                  showTitles: true,
+                  reservedSize: 34,
+                  getTitlesWidget: (v, _) => Text(
+                    v.toStringAsFixed(0),
+                    style: TextStyle(fontSize: 10, color: cs.onSurfaceVariant),
+                  ),
+                ),
+              ),
+              bottomTitles: AxisTitles(
+                sideTitles: SideTitles(
+                  showTitles: true,
+                  reservedSize: 22,
+                  getTitlesWidget: (v, _) => Text(
+                    v.toStringAsFixed(1),
+                    style: TextStyle(fontSize: 10, color: cs.onSurfaceVariant),
+                  ),
+                ),
+              ),
+            ),
+            lineTouchData: LineTouchData(
+              touchTooltipData: LineTouchTooltipData(
+                getTooltipItems: (spots) => spots
+                    .map(
+                      (sp) => LineTooltipItem(
+                        '${sp.x.toStringAsFixed(1)} km/h → ${sp.y.round()} bpm',
+                        TextStyle(
+                          color: cs.primary,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    )
+                    .toList(),
+              ),
+            ),
+            lineBarsData: [
+              LineChartBarData(
+                spots: [
+                  for (final p in points) FlSpot(p.speedKmh, p.avgHr),
+                ],
+                isCurved: true,
+                preventCurveOverShooting: true,
+                color: Colors.orangeAccent,
+                barWidth: 2.5,
+                dotData: const FlDotData(show: true),
+                belowBarData: BarAreaData(
+                  show: true,
+                  color: Colors.orangeAccent.withValues(alpha: 0.14),
+                ),
+              ),
             ],
           ),
         ),

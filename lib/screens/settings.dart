@@ -2,6 +2,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../ai_generator.dart';
 import '../l10n.dart';
 import '../state.dart';
 import '../widgets.dart';
@@ -92,6 +93,16 @@ class SettingsScreen extends StatelessWidget {
                     s.update(weekly: (s.weeklyGoalKm + 1).clamp(1, 300)),
               ),
             ),
+            _Row(
+              tx('Cel kroków', 'Step goal'),
+              AdjustControl(
+                compact: true,
+                label: tx('kroki', 'steps'),
+                value: '${(s.stepGoal / 1000).toStringAsFixed(0)}k',
+                onMinus: () => s.setStepGoal(s.stepGoal - 1000),
+                onPlus: () => s.setStepGoal(s.stepGoal + 1000),
+              ),
+            ),
           ]),
           _Section(tx('Bezpieczeństwo i sterowanie', 'Safety & control'), [
             _Row(
@@ -128,10 +139,25 @@ class SettingsScreen extends StatelessWidget {
                 ),
               ),
               value: s.smoothSpeedRamp,
-              onChanged: s.setSmoothRamp,
+              onChanged: (v) => s.setNaturalSpeed(ramp: v),
+            ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: Text(
+                tx('Naturalne wahania prędkości', 'Natural pace variations'),
+              ),
+              subtitle: Text(
+                tx(
+                  'Delikatne, losowe zmiany (±0,1–0,4 km/h) jak podczas biegu w terenie',
+                  'Subtle random shifts (±0.1–0.4 km/h) to mimic outdoor running',
+                ),
+              ),
+              value: s.naturalSpeedVariation,
+              onChanged: (v) => s.setNaturalSpeed(variation: v),
             ),
           ]),
-          _Section(tx('Generator AI (paczki treningów)', 'AI Generator (packs)'), [
+          const _GitHubSyncSection(),
+          _Section(tx('Generator AI (treningi i analiza)', 'AI Generator'), [
             SegmentedButton<String>(
               segments: const [
                 ButtonSegment(value: 'gemini', label: Text('Google Gemini')),
@@ -157,7 +183,7 @@ class SettingsScreen extends StatelessWidget {
               decoration: InputDecoration(
                 labelText: tx('Model (opcjonalnie)', 'Model (optional)'),
                 hintText: s.aiProvider == 'gemini'
-                    ? 'gemini-2.5-flash'
+                    ? kDefaultGeminiModel
                     : 'gpt-4o-mini',
                 border: const OutlineInputBorder(),
               ),
@@ -335,6 +361,118 @@ class SettingsScreen extends StatelessWidget {
         ],
       ),
     );
+  }
+}
+
+class _GitHubSyncSection extends StatefulWidget {
+  const _GitHubSyncSection();
+
+  @override
+  State<_GitHubSyncSection> createState() => _GitHubSyncSectionState();
+}
+
+class _GitHubSyncSectionState extends State<_GitHubSyncSection> {
+  bool _busy = false;
+
+  Future<void> _sync({required bool push}) async {
+    final s = context.read<SettingsStore>();
+    final h = context.read<HistoryStore>();
+    final p = context.read<ProgramStore>();
+    setState(() => _busy = true);
+    try {
+      final res = await runCloudSync(s, h, p, push: push);
+      if (!mounted) return;
+      final kb = (res.compressedBytes / 1024).toStringAsFixed(1);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            push
+                ? tx(
+                    'Zsynchronizowano! Pobrano: ${res.pulledSessions}, wysłano: ${res.pushedSessions} ($kb KB).',
+                    'Synced! Pulled: ${res.pulledSessions}, pushed: ${res.pushedSessions} ($kb KB).',
+                  )
+                : tx(
+                    'Pobrano z chmury: ${res.pulledSessions} treningów.',
+                    'Pulled from cloud: ${res.pulledSessions} workouts.',
+                  ),
+          ),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(e.toString().replaceFirst('Exception: ', ''))),
+      );
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = context.watch<SettingsStore>();
+    final cs = Theme.of(context).colorScheme;
+    return _Section(tx('Chmura GitHub (kopia .gz)', 'GitHub Cloud (.gz sync)'), [
+      TextFormField(
+        initialValue: s.ghRepo,
+        decoration: InputDecoration(
+          labelText: tx('Prywatne repozytorium', 'Private repository'),
+          hintText: 'Karou69/stridefree-dane',
+          border: const OutlineInputBorder(),
+        ),
+        onChanged: (v) => s.setGitHub(repo: v.trim()),
+      ),
+      const SizedBox(height: 8),
+      TextFormField(
+        initialValue: s.ghToken,
+        obscureText: true,
+        decoration: InputDecoration(
+          labelText: tx('GitHub Token (PAT)', 'GitHub Token (PAT)'),
+          hintText: 'github_pat_...',
+          border: const OutlineInputBorder(),
+        ),
+        onChanged: (v) => s.setGitHub(token: v.trim()),
+      ),
+      SwitchListTile(
+        contentPadding: EdgeInsets.zero,
+        title: Text(tx('Auto-synchronizacja po treningu', 'Auto-sync after run')),
+        value: s.ghAutoSync,
+        onChanged: (v) => s.setGitHub(autoSync: v),
+      ),
+      Row(
+        children: [
+          Expanded(
+            child: FilledButton.tonalIcon(
+              icon: _busy
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.cloud_sync),
+              label: Text(tx('Synchronizuj', 'Sync now')),
+              onPressed: _busy ? null : () => _sync(push: true),
+            ),
+          ),
+          const SizedBox(width: 8),
+          OutlinedButton.icon(
+            icon: const Icon(Icons.cloud_download),
+            label: Text(tx('Pobierz', 'Pull')),
+            onPressed: _busy ? null : () => _sync(push: false),
+          ),
+        ],
+      ),
+      const SizedBox(height: 6),
+      Text(
+        tx(
+          'Historia zapisuje się w skompresowanym pliku stridefree-history.json.gz (~85-90% mniejszy rozmiar).'
+              '${s.ghLastSync.isNotEmpty ? '\nOstatnia synchronizacja: ${s.ghLastSync}' : ''}',
+          'History is stored compressed in stridefree-history.json.gz (~85-90% smaller).'
+              '${s.ghLastSync.isNotEmpty ? '\nLast sync: ${s.ghLastSync}' : ''}',
+        ),
+        style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
+      ),
+    ]);
   }
 }
 

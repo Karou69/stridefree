@@ -1,4 +1,4 @@
-// Warstwa urządzeń Bluetooth: bieżnia FTMS, czujnik tętna oraz bieżnia demo.
+// Warstwa urządzeń Bluetooth: bieżnia FTMS, czujnik tętna (kontakt, RR, bateria, rozłączanie) oraz demo.
 import 'dart:async';
 import 'dart:math';
 
@@ -14,11 +14,25 @@ const kBleLicense = License.nonprofit;
 final ftmsService = Guid('1826');
 final treadmillDataChar = Guid('2ACD');
 final controlPointChar = Guid('2AD9');
-final machineStatusChar = Guid('2ADA');
+final fitnessMachineStatusChar = Guid('2ADA');
 final speedRangeChar = Guid('2AD4');
 final inclineRangeChar = Guid('2AD5');
 final hrService = Guid('180D');
 final hrMeasurementChar = Guid('2A37');
+final batteryService = Guid('180F');
+final batteryLevelChar = Guid('2A19');
+
+class HeartRateSample {
+  final int bpm;
+  final bool contactDetected;
+  final List<int> rrMs;
+
+  const HeartRateSample({
+    required this.bpm,
+    this.contactDetected = true,
+    this.rrMs = const [],
+  });
+}
 
 abstract class Treadmill {
   String get name;
@@ -74,12 +88,19 @@ TreadmillData parseTreadmillData(List<int> bytes) {
   double? speed, incline;
   int? dist, kcal, hr, elapsed;
   try {
-    if (!f(0) && r.has(2)) speed = r.u16() / 100.0;
+    if (!f(0) && r.has(2)) {
+      final rawSpd = r.u16();
+      if (rawSpd != 0xFFFF) speed = rawSpd / 100.0;
+    }
     if (f(1) && r.has(2)) r.u16();
-    if (f(2) && r.has(3)) dist = r.u24();
+    if (f(2) && r.has(3)) {
+      final rawDist = r.u24();
+      if (rawDist != 0xFFFFFF) dist = rawDist;
+    }
     if (f(3) && r.has(4)) {
-      incline = r.s16() / 10.0;
+      final rawInc = r.s16();
       r.s16();
+      if (rawInc != 0x7FFF) incline = rawInc / 10.0;
     }
     if (f(4) && r.has(4)) {
       r.u16();
@@ -94,25 +115,62 @@ TreadmillData parseTreadmillData(List<int> bytes) {
     }
     if (f(8) && r.has(1)) hr = r.u8();
     if (f(9) && r.has(1)) r.u8();
-    if (f(10) && r.has(2)) elapsed = r.u16();
+    if (f(10) && r.has(2)) {
+      final rawElapsed = r.u16();
+      if (rawElapsed != 0xFFFF) elapsed = rawElapsed;
+    }
   } catch (_) {}
   return TreadmillData(
     speedKmh: speed,
     inclinePct: incline,
     totalDistanceM: dist,
     kcal: (kcal != null && kcal != 0xFFFF) ? kcal : null,
-    heartRate: (hr != null && hr > 0) ? hr : null,
+    heartRate: (hr != null && hr > 0 && hr != 0xFF) ? hr : null,
     elapsedS: elapsed,
   );
 }
 
 @visibleForTesting
-int parseHeartRate(List<int> b) {
-  if (b.length < 2) return 0;
-  final is16 = (b[0] & 0x01) != 0;
-  if (is16 && b.length >= 3) return b[1] | (b[2] << 8);
-  return b[1];
+HeartRateSample parseHeartRateSample(List<int> b) {
+  if (b.length < 2) return const HeartRateSample(bpm: 0);
+  final flags = b[0];
+  final is16 = (flags & 0x01) != 0;
+  final contactSupported = (flags & 0x04) != 0;
+  final contactDetected = !contactSupported || (flags & 0x02) != 0;
+  final eePresent = (flags & 0x08) != 0;
+  final rrPresent = (flags & 0x10) != 0;
+
+  var idx = 1;
+  final int bpm;
+  if (is16 && idx + 1 < b.length) {
+    bpm = b[idx] | (b[idx + 1] << 8);
+    idx += 2;
+  } else if (idx < b.length) {
+    bpm = b[idx++];
+  } else {
+    return const HeartRateSample(bpm: 0);
+  }
+
+  if (eePresent && idx + 1 < b.length) idx += 2;
+
+  final rr = <int>[];
+  if (rrPresent) {
+    while (idx + 1 < b.length) {
+      final raw = b[idx] | (b[idx + 1] << 8);
+      idx += 2;
+      if (raw > 0) rr.add((raw * 1000 / 1024).round());
+    }
+  }
+
+  return HeartRateSample(
+    bpm: bpm,
+    contactDetected: contactDetected,
+    rrMs: rr,
+  );
 }
+
+@visibleForTesting
+int parseHeartRate(List<int> b) => parseHeartRateSample(b).bpm;
 
 Future<Treadmill> connectAnyTreadmill(
   BluetoothDevice device, {
@@ -163,6 +221,7 @@ Future<Treadmill> connectAnyTreadmill(
 class FtmsTreadmill extends Treadmill {
   final BluetoothDevice device;
   BluetoothCharacteristic? _cp;
+  bool _cpWithoutResponse = false;
   final _data = StreamController<TreadmillData>.broadcast();
   final _conn = StreamController<bool>.broadcast();
   final List<StreamSubscription> _subs = [];
@@ -213,30 +272,29 @@ class FtmsTreadmill extends Treadmill {
       _subs.add(
         dataC.onValueReceived.listen((v) {
           if (_data.isClosed) return;
-          _merged = _merged.merge(parseTreadmillData(v));
+          var parsed = parseTreadmillData(v);
+          if ((parsed.speedKmh ?? 0) >= 0.3 && _merged.hardwarePaused == true) {
+            parsed = TreadmillData(
+              speedKmh: parsed.speedKmh,
+              inclinePct: parsed.inclinePct,
+              totalDistanceM: parsed.totalDistanceM,
+              kcal: parsed.kcal,
+              heartRate: parsed.heartRate,
+              elapsedS: parsed.elapsedS,
+              steps: parsed.steps,
+              hardwarePaused: false,
+            );
+          }
+          _merged = _merged.merge(parsed);
           _data.add(_merged);
         }),
       );
       await dataC.setNotifyValue(true);
     }
 
-    final statusC = find(machineStatusChar);
+    final statusC = find(fitnessMachineStatusChar);
     if (statusC != null) {
-      _subs.add(
-        statusC.onValueReceived.listen((v) {
-          if (_data.isClosed || v.isEmpty) return;
-          final op = v[0];
-          if (op == 0x02 || op == 0x03) {
-            // 0x02 = Stopped or Paused by User, 0x03 = Safety Key
-            _merged = _merged.merge(const TreadmillData(hardwarePaused: true));
-            _data.add(_merged);
-          } else if (op == 0x04) {
-            // 0x04 = Started or Resumed by User
-            _merged = _merged.merge(const TreadmillData(hardwarePaused: false));
-            _data.add(_merged);
-          }
-        }),
-      );
+      _subs.add(statusC.onValueReceived.listen(_onMachineStatus));
       try {
         await statusC.setNotifyValue(true);
       } catch (_) {}
@@ -267,11 +325,30 @@ class FtmsTreadmill extends Treadmill {
 
     _cp = find(controlPointChar);
     if (_cp != null) {
+      _cpWithoutResponse =
+          !_cp!.properties.write && _cp!.properties.writeWithoutResponse;
       _subs.add(_cp!.onValueReceived.listen(_onControlResponse));
       try {
         await _cp!.setNotifyValue(true);
       } catch (_) {}
       await _write([0x00]);
+    }
+  }
+
+  void _onMachineStatus(List<int> v) {
+    if (_disposed || v.isEmpty || _data.isClosed) return;
+    final op = v[0];
+    bool? hwPaused;
+    if (op == 0x02 || op == 0x03) {
+      // 0x02: Stopped or Paused by user, 0x03: Stopped by safety key
+      hwPaused = true;
+    } else if (op == 0x04) {
+      // 0x04: Started or Resumed by user
+      hwPaused = false;
+    }
+    if (hwPaused != null) {
+      _merged = _merged.merge(TreadmillData(hardwarePaused: hwPaused));
+      _data.add(_merged);
     }
   }
 
@@ -322,7 +399,9 @@ class FtmsTreadmill extends Treadmill {
     _writeLock = _writeLock.then((_) async {
       if (_disposed) return;
       try {
-        await cp.write(bytes, withoutResponse: false);
+        await cp
+            .write(bytes, withoutResponse: _cpWithoutResponse)
+            .timeout(const Duration(seconds: 4));
       } catch (e) {
         debugPrint('FTMS write error: $e');
       }
@@ -335,9 +414,8 @@ class FtmsTreadmill extends Treadmill {
     final wasPaused = _paused;
     _paused = false;
     _resumingFromPause = wasPaused;
-    if (wasPaused) {
-      await _write([0x00]);
-    }
+    _merged = _merged.merge(const TreadmillData(hardwarePaused: false));
+    await _write([0x00]);
     await _write([0x07]);
   }
 
@@ -389,7 +467,7 @@ class FtmsTreadmill extends Treadmill {
 }
 
 // ---------------------------------------------------------------------------
-// Bieżnia Demo – do testowania aplikacji bez sprzętu
+// Bieżnia Demo
 // ---------------------------------------------------------------------------
 
 class SimulatedTreadmill extends Treadmill {
@@ -431,7 +509,6 @@ class SimulatedTreadmill extends Treadmill {
         inclinePct: _incline,
         totalDistanceM: _dist.round(),
         heartRate: hr,
-        hardwarePaused: !_running && _speed < 0.2,
       ),
     );
   }
@@ -470,13 +547,17 @@ class SimulatedTreadmill extends Treadmill {
 }
 
 // ---------------------------------------------------------------------------
-// Czujnik tętna (standard Heart Rate Service 0x180D)
+// Czujnik tętna (Heart Rate Service 0x180D + Battery Service 0x180F)
 // ---------------------------------------------------------------------------
 
 class HeartRateMonitor {
   final BluetoothDevice device;
   final _hr = StreamController<int>.broadcast();
+  final _samples = StreamController<HeartRateSample>.broadcast();
+  final _battery = StreamController<int?>.broadcast();
+  final _conn = StreamController<bool>.broadcast();
   final List<StreamSubscription> _subs = [];
+  int? batteryPct;
 
   HeartRateMonitor._(this.device);
 
@@ -484,6 +565,9 @@ class HeartRateMonitor {
       ? device.platformName
       : tx('Czujnik tętna', 'Heart-rate strap');
   Stream<int> get heartRate => _hr.stream;
+  Stream<HeartRateSample> get samples => _samples.stream;
+  Stream<int?> get battery => _battery.stream;
+  Stream<bool> get connection => _conn.stream;
 
   static Future<HeartRateMonitor> connect(BluetoothDevice device) async {
     if (FlutterBluePlus.isScanningNow) {
@@ -495,6 +579,14 @@ class HeartRateMonitor {
       timeout: const Duration(seconds: 15),
     );
     try {
+      m._subs.add(
+        device.connectionState.listen((s) {
+          if (!m._conn.isClosed) {
+            m._conn.add(s == BluetoothConnectionState.connected);
+          }
+        }),
+      );
+
       final services = await device.discoverServices();
       final svc = services.where((s) => s.uuid == hrService).firstOrNull;
       final c = svc?.characteristics
@@ -510,15 +602,40 @@ class HeartRateMonitor {
       }
       m._subs.add(
         c.onValueReceived.listen((v) {
-          if (!m._hr.isClosed) m._hr.add(parseHeartRate(v));
+          final sample = parseHeartRateSample(v);
+          if (!m._samples.isClosed) m._samples.add(sample);
+          if (!m._hr.isClosed) m._hr.add(sample.bpm);
         }),
       );
       await c.setNotifyValue(true);
+
+      final batSvc = services.where((s) => s.uuid == batteryService).firstOrNull;
+      final batChar = batSvc?.characteristics
+          .where((c) => c.uuid == batteryLevelChar)
+          .firstOrNull;
+      if (batChar != null) {
+        try {
+          final val = await batChar.read();
+          if (val.isNotEmpty) {
+            m.batteryPct = val.first.clamp(0, 100);
+            if (!m._battery.isClosed) m._battery.add(m.batteryPct);
+          }
+          if (batChar.properties.notify) {
+            m._subs.add(
+              batChar.onValueReceived.listen((val) {
+                if (val.isNotEmpty && !m._battery.isClosed) {
+                  m.batteryPct = val.first.clamp(0, 100);
+                  m._battery.add(m.batteryPct);
+                }
+              }),
+            );
+            await batChar.setNotifyValue(true);
+          }
+        } catch (_) {}
+      }
       return m;
     } catch (e) {
-      try {
-        await device.disconnect();
-      } catch (_) {}
+      await m.disconnect();
       rethrow;
     }
   }
@@ -531,6 +648,12 @@ class HeartRateMonitor {
     try {
       await device.disconnect();
     } catch (_) {}
+    if (!_conn.isClosed) {
+      _conn.add(false);
+      await _conn.close();
+    }
     if (!_hr.isClosed) await _hr.close();
+    if (!_samples.isClosed) await _samples.close();
+    if (!_battery.isClosed) await _battery.close();
   }
 }

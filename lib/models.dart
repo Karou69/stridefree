@@ -1,5 +1,4 @@
-// Modele danych: dane z urządzenia, etapy programów, historia treningów.
-
+// Modele danych: dane z urządzenia, etapy programów, cele, historia treningów.
 import 'l10n.dart';
 
 class TreadmillData {
@@ -13,7 +12,7 @@ class TreadmillData {
   /// Łączna liczba kroków zliczana przez bieżnię (tylko niektóre modele, np. FitShow)
   final int? steps;
 
-  /// Stan pauzy/zatrzymania zgłoszony bezpośrednio przez sprzęt (FTMS 0x2ADA / FitShow)
+  /// Stan pauzy/zatrzymania raportowany sprzętowo przez bieżnię (np. przycisk Stop lub klucz bezpieczeństwa)
   final bool? hardwarePaused;
 
   const TreadmillData({
@@ -35,9 +34,7 @@ class TreadmillData {
     heartRate: next.heartRate ?? heartRate,
     elapsedS: next.elapsedS ?? elapsedS,
     steps: next.steps ?? steps,
-    hardwarePaused: (next.speedKmh != null && next.speedKmh! >= 0.5)
-        ? false
-        : (next.hardwarePaused ?? hardwarePaused),
+    hardwarePaused: next.hardwarePaused ?? hardwarePaused,
   );
 
   bool sameValuesAs(TreadmillData other) =>
@@ -53,9 +50,9 @@ class TreadmillData {
 
 class Segment {
   int durationSec;
-  double speed; // km/h (lub prędkość startowa przy skosie)
-  double? endSpeed; // opcjonalna prędkość końcowa etapu (skos)
-  double incline; // %
+  double speed;
+  double? endSpeed;
+  double incline;
 
   Segment({
     required this.durationSec,
@@ -81,10 +78,10 @@ class Segment {
   };
 
   factory Segment.fromJson(Map<String, dynamic> j) => Segment(
-    durationSec: (j['d'] as num).toInt(),
-    speed: (j['s'] as num).toDouble(),
-    endSpeed: (j['es'] as num?)?.toDouble(),
-    incline: (j['i'] as num?)?.toDouble() ?? 0,
+    durationSec: ((j['d'] as num?)?.toInt() ?? 60).clamp(1, 86400),
+    speed: ((j['s'] as num?)?.toDouble() ?? 5.0).clamp(0.5, 30.0),
+    endSpeed: (j['es'] as num?)?.toDouble().clamp(0.5, 30.0),
+    incline: ((j['i'] as num?)?.toDouble() ?? 0.0).clamp(-10.0, 25.0),
   );
 }
 
@@ -122,23 +119,51 @@ class WorkoutProgram {
     'segments': segments.map((s) => s.toJson()).toList(),
   };
 
-  factory WorkoutProgram.fromJson(Map<String, dynamic> j) => WorkoutProgram(
-    id: j['id'] as String,
-    name: j['name'] as String,
-    description: (j['desc'] as String?) ?? '',
-    segments: (j['segments'] as List)
-        .map((e) => Segment.fromJson(Map<String, dynamic>.from(e as Map)))
-        .toList(),
-  );
+  factory WorkoutProgram.fromJson(Map<String, dynamic> j) {
+    final rawSegs = (j['segments'] as List?) ?? const [];
+    final segs = rawSegs
+        .whereType<Map>()
+        .map((e) => Segment.fromJson(Map<String, dynamic>.from(e)))
+        .toList();
+    if (segs.isEmpty) {
+      segs.add(Segment(durationSec: 300, speed: 5.0));
+    }
+    return WorkoutProgram(
+      id: (j['id'] as String?) ?? 'c_${DateTime.now().microsecondsSinceEpoch}',
+      name: (j['name'] as String?) ?? tx('Program', 'Program'),
+      description: (j['desc'] as String?) ?? '',
+      segments: segs,
+    );
+  }
 }
 
-enum GoalType { none, time, distance, calories }
+enum GoalType { none, time, distance, calories, hrZone, aiCoach }
+
+enum AiCoachPreset { fatBurn, endurance, intervals, recovery, custom }
+
+String aiCoachPresetLabel(AiCoachPreset preset) => switch (preset) {
+  AiCoachPreset.fatBurn => tx('Spalanie tłuszczu', 'Fat Burn'),
+  AiCoachPreset.endurance => tx('Kondycja i tempo', 'Endurance'),
+  AiCoachPreset.intervals => tx('Interwały AI', 'AI Intervals'),
+  AiCoachPreset.recovery => tx('Regeneracja', 'Recovery'),
+  AiCoachPreset.custom => tx('Własny cel', 'Custom goal'),
+};
 
 class Goal {
   final GoalType type;
   final double value;
+  final double? value2;
+  final AiCoachPreset? aiPreset;
+  final String? aiPrompt;
 
-  const Goal(this.type, this.value);
+  const Goal(
+    this.type,
+    this.value, {
+    this.value2,
+    this.aiPreset,
+    this.aiPrompt,
+  });
+
   static const none = Goal(GoalType.none, 0);
 
   String get label => switch (type) {
@@ -146,6 +171,10 @@ class Goal {
     GoalType.time => '${value.toStringAsFixed(0)} min',
     GoalType.distance => '${value.toStringAsFixed(1)} km',
     GoalType.calories => '${value.toStringAsFixed(0)} kcal',
+    GoalType.hrZone =>
+      '${value.round()}–${(value2 ?? value + 15).round()} bpm',
+    GoalType.aiCoach =>
+      'AI: ${aiCoachPresetLabel(aiPreset ?? AiCoachPreset.endurance)} · ${value.round()} min',
   };
 }
 
@@ -162,9 +191,14 @@ class WorkoutSession {
   final double elevationM;
   final int? steps;
   final bool stepsEstimated;
+  final bool hrFromExternalBand;
+  final String? aiSummary;
   final List<double> speedSamples;
   final List<int> hrSamples;
   final String? source;
+  final int? rankPlace;
+  final int? rankTotal;
+  final bool aiCoached;
 
   WorkoutSession({
     required this.id,
@@ -179,10 +213,43 @@ class WorkoutSession {
     this.elevationM = 0,
     this.steps,
     this.stepsEstimated = false,
+    this.hrFromExternalBand = false,
+    this.aiSummary,
     this.speedSamples = const [],
     this.hrSamples = const [],
     this.source,
+    this.rankPlace,
+    this.rankTotal,
+    this.aiCoached = false,
   });
+
+  WorkoutSession copyWith({
+    String? aiSummary,
+    int? rankPlace,
+    int? rankTotal,
+    bool? aiCoached,
+  }) => WorkoutSession(
+    id: id,
+    start: start,
+    title: title,
+    durationSec: durationSec,
+    distanceKm: distanceKm,
+    kcal: kcal,
+    maxSpeed: maxSpeed,
+    avgHr: avgHr,
+    maxHr: maxHr,
+    elevationM: elevationM,
+    steps: steps,
+    stepsEstimated: stepsEstimated,
+    hrFromExternalBand: hrFromExternalBand,
+    aiSummary: aiSummary ?? this.aiSummary,
+    speedSamples: speedSamples,
+    hrSamples: hrSamples,
+    source: source,
+    rankPlace: rankPlace ?? this.rankPlace,
+    rankTotal: rankTotal ?? this.rankTotal,
+    aiCoached: aiCoached ?? this.aiCoached,
+  );
 
   double get avgSpeed =>
       durationSec == 0 ? 0 : distanceKm / (durationSec / 3600);
@@ -203,9 +270,14 @@ class WorkoutSession {
     'elev': elevationM,
     if (steps != null) 'steps': steps,
     if (stepsEstimated) 'stEst': true,
+    if (hrFromExternalBand) 'hrExt': true,
+    if (aiSummary != null) 'aiSum': aiSummary,
     'ss': speedSamples,
     'hs': hrSamples,
     if (source != null) 'src': source,
+    if (rankPlace != null) 'rp': rankPlace,
+    if (rankTotal != null) 'rt': rankTotal,
+    if (aiCoached) 'aiC': true,
   };
 
   factory WorkoutSession.fromJson(Map<String, dynamic> j) => WorkoutSession(
@@ -221,6 +293,8 @@ class WorkoutSession {
     elevationM: (j['elev'] as num?)?.toDouble() ?? 0,
     steps: (j['steps'] as num?)?.toInt(),
     stepsEstimated: j['stEst'] == true,
+    hrFromExternalBand: j['hrExt'] == true,
+    aiSummary: j['aiSum'] as String?,
     speedSamples: ((j['ss'] as List?) ?? [])
         .map((e) => (e as num).toDouble())
         .toList(),
@@ -228,18 +302,29 @@ class WorkoutSession {
         .map((e) => (e as num).toInt())
         .toList(),
     source: j['src'] as String?,
+    rankPlace: (j['rp'] as num?)?.toInt(),
+    rankTotal: (j['rt'] as num?)?.toInt(),
+    aiCoached: j['aiC'] == true,
   );
 }
 
-// ---------- Szacowanie kroków ----------
+// ---------- Biomechaniczny model długości pojedynczego kroku ----------
 
-double strideLengthM(double heightCm, double kmh) {
+double strideLengthM(double heightCm, double kmh, {double inclinePct = 0}) {
   final h = heightCm / 100;
-  if (kmh < 7) {
-    final factor = (0.37 + (kmh * 0.015)).clamp(0.38, 0.48);
-    return h * factor;
+  final double factor;
+  if (kmh < 6.5) {
+    // Chód: ok. 80–127 spm (przy 5 km/h ~ 0.41 * wzrost)
+    factor = (0.21 + kmh * 0.04).clamp(0.28, 0.47);
+  } else if (kmh < 7.5) {
+    // Płynne przejście chód -> trucht (~150 spm)
+    factor = 0.47 - (kmh - 6.5) * 0.02;
+  } else {
+    // Bieg: ok. 153–180 spm
+    factor = (0.45 + (kmh - 7.5) * 0.042).clamp(0.45, 0.78);
   }
-  return h * (0.6 + ((kmh - 7) * 0.025).clamp(0.0, 0.2));
+  final slopeAdj = 1.0 - (inclinePct.clamp(0.0, 15.0) * 0.008);
+  return h * factor * slopeAdj;
 }
 
 final RegExp _thousandsRegex = RegExp(r'\B(?=(\d{3})+(?!\d))');
@@ -255,7 +340,8 @@ String fmtSteps(int steps, {bool estimated = false}) {
 String _two(int v) => v < 10 ? '0$v' : '$v';
 
 String fmtDuration(int sec) {
-  final h = sec ~/ 3600, m = (sec % 3600) ~/ 60, s = sec % 60;
+  final safe = sec < 0 ? 0 : sec;
+  final h = safe ~/ 3600, m = (safe % 3600) ~/ 60, s = safe % 60;
   return h > 0 ? '$h:${_two(m)}:${_two(s)}' : '${_two(m)}:${_two(s)}';
 }
 
@@ -263,7 +349,8 @@ String fmtPace(double? minPerKm) {
   if (minPerKm == null ||
       minPerKm.isInfinite ||
       minPerKm.isNaN ||
-      minPerKm > 60) {
+      minPerKm > 60 ||
+      minPerKm <= 0) {
     return '--:--';
   }
   final total = (minPerKm * 60).round();
@@ -307,8 +394,8 @@ List<WorkoutProgram> get builtInPrograms {
       builtIn: true,
       segments: [
         Segment(durationSec: 300, speed: 3.5, endSpeed: 5.0),
-        Segment(durationSec: 600, speed: 5.5, incline: 2),
-        Segment(durationSec: 600, speed: 6.0, incline: 3),
+        Segment(durationSec: 450, speed: 5.5, incline: 2),
+        Segment(durationSec: 450, speed: 6.0, incline: 3),
         Segment(durationSec: 300, speed: 5.5, endSpeed: 4.5, incline: 1),
         Segment(durationSec: 300, speed: 4.0, endSpeed: 3.0),
       ],
@@ -350,8 +437,8 @@ List<WorkoutProgram> get builtInPrograms {
       id: 'b_12330',
       name: tx('Nachylenie 30', 'Incline 30'),
       description: tx(
-        '12% nachylenia, 4,8 km/h, 30 minut. Klasyczny marsz pod górę.',
-        '12% incline, 4.8 km/h, 30 minutes. The classic incline walk.',
+        '12% nachylenia, 4,8 km/h przez 30 minut (+ rozgrzewka i wyciszenie).',
+        '12% incline, 4.8 km/h for 30 minutes (+ warm-up & cool-down).',
       ),
       builtIn: true,
       segments: [

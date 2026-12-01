@@ -1,9 +1,10 @@
-// Ekran główny: połączenie z urządzeniami, cel tygodniowy, szybki start.
+// Ekran główny: połączenie z urządzeniami, cel biegu, trening pod nadzorem AI oraz podgląd Ligi.
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../l10n.dart';
 import '../models.dart';
+import '../ranking.dart';
 import '../state.dart';
 import 'scan.dart';
 import 'workout.dart';
@@ -22,11 +23,43 @@ class _HomeScreenState extends State<HomeScreen> {
     GoalType.distance: 5,
     GoalType.calories: 300,
   };
+  RangeValues hrRange = const RangeValues(125, 145);
+
+  // Ustawienia treningu pod nadzorem AI
+  AiCoachPreset aiPreset = AiCoachPreset.endurance;
+  double aiDurationMin = 30;
+  bool aiUseHrLimit = true;
+  double aiHrCeiling = 160;
+  final _aiPromptCtrl = TextEditingController();
+
+  @override
+  void dispose() {
+    _aiPromptCtrl.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
     final connected = context.select<DeviceManager, bool>((d) => d.connected);
     final error = context.select<DeviceManager, String?>((d) => d.error);
+    final maxHr = context.select<SettingsStore, int>((s) => s.maxHr);
+    final hasAiKey = context.select<SettingsStore, bool>(
+      (s) => s.aiApiKey.trim().isNotEmpty,
+    );
+    final rankingEnabled = context.select<SettingsStore, bool>(
+      (s) => s.rankingEnabled,
+    );
+    final raceDifficulty = context.select<SettingsStore, RaceDifficulty>(
+      (s) => s.raceDifficulty,
+    );
+    final racePackSize = context.select<SettingsStore, int>(
+      (s) => s.racePackSize,
+    );
+    final runnerName = context.select<SettingsStore, String>(
+      (s) => s.runnerName,
+    );
+    final sessions = context.watch<HistoryStore>().sessions;
+    final league = computeLeagueInfo(sessions, userName: runnerName);
     final cs = Theme.of(context).colorScheme;
 
     return Scaffold(
@@ -53,11 +86,32 @@ class _HomeScreenState extends State<HomeScreen> {
                     borderRadius: BorderRadius.circular(8),
                   ),
                   child: Text(
-                    tx('WSZYSTKIE FUNKCJE DARMOWE', 'ALL FEATURES FREE'),
+                    tx('DARMOWE', 'FREE'),
                     style: TextStyle(
                       fontSize: 10,
                       fontWeight: FontWeight.w800,
                       color: cs.onPrimaryContainer,
+                    ),
+                  ),
+                ),
+                const Spacer(),
+                ActionChip(
+                  visualDensity: VisualDensity.compact,
+                  avatar: Text(
+                    league.tierBadge,
+                    style: const TextStyle(fontSize: 14),
+                  ),
+                  label: Text(
+                    '#${league.rankInLeague}',
+                    style: const TextStyle(fontWeight: FontWeight.w800),
+                  ),
+                  onPressed: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => LeaderboardScreen(
+                        sessions: sessions,
+                        userName: runnerName,
+                      ),
                     ),
                   ),
                 ),
@@ -78,30 +132,57 @@ class _HomeScreenState extends State<HomeScreen> {
               style: Theme.of(context).textTheme.titleMedium,
             ),
             const SizedBox(height: 8),
-            SegmentedButton<GoalType>(
-              segments: [
-                ButtonSegment(
-                  value: GoalType.none,
-                  label: Text(tx('Swobodny', 'Free')),
-                ),
-                ButtonSegment(
-                  value: GoalType.time,
-                  label: Text(tx('Czas', 'Time')),
-                ),
-                ButtonSegment(
-                  value: GoalType.distance,
-                  label: Text(tx('Dystans', 'Distance')),
-                ),
-                ButtonSegment(
-                  value: GoalType.calories,
-                  label: Text(tx('Kalorie', 'Calories')),
-                ),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final (type, label, icon) in [
+                  (GoalType.none, tx('Wolny', 'Free'), Icons.directions_run),
+                  (GoalType.time, tx('Czas', 'Time'), Icons.timer_outlined),
+                  (
+                    GoalType.distance,
+                    tx('Dystans', 'Distance'),
+                    Icons.straighten,
+                  ),
+                  (
+                    GoalType.calories,
+                    'Kcal',
+                    Icons.local_fire_department_outlined,
+                  ),
+                  (GoalType.hrZone, tx('Okno tętna', 'HR Zone'), Icons.favorite_border),
+                  (GoalType.aiCoach, tx('Trener AI', 'AI Coach'), Icons.auto_awesome),
+                ])
+                  ChoiceChip(
+                    avatar: Icon(icon, size: 16),
+                    label: Text(label),
+                    selected: goalType == type,
+                    onSelected: (_) => setState(() => goalType = type),
+                  ),
               ],
-              showSelectedIcon: false,
-              selected: {goalType},
-              onSelectionChanged: (s) => setState(() => goalType = s.first),
             ),
-            if (goalType != GoalType.none) ...[
+            if (goalType == GoalType.hrZone) ...[
+              const SizedBox(height: 12),
+              _HrZonePicker(
+                range: hrRange,
+                maxHr: maxHr,
+                onChanged: (r) => setState(() => hrRange = r),
+              ),
+            ] else if (goalType == GoalType.aiCoach) ...[
+              const SizedBox(height: 12),
+              _AiCoachSetupCard(
+                preset: aiPreset,
+                durationMin: aiDurationMin,
+                useHrLimit: aiUseHrLimit,
+                hrCeiling: aiHrCeiling,
+                maxHr: maxHr,
+                hasApiKey: hasAiKey,
+                promptCtrl: _aiPromptCtrl,
+                onPresetChanged: (p) => setState(() => aiPreset = p),
+                onDurationChanged: (d) => setState(() => aiDurationMin = d),
+                onUseHrChanged: (v) => setState(() => aiUseHrLimit = v),
+                onHrCeilingChanged: (v) => setState(() => aiHrCeiling = v),
+              ),
+            ] else if (goalType != GoalType.none) ...[
               const SizedBox(height: 12),
               _GoalSlider(
                 type: goalType,
@@ -109,36 +190,384 @@ class _HomeScreenState extends State<HomeScreen> {
                 onChanged: (v) => setState(() => goalValues[goalType] = v),
               ),
             ],
+            if (rankingEnabled) ...[
+              const SizedBox(height: 12),
+              InkWell(
+                borderRadius: BorderRadius.circular(12),
+                onTap: () => _pickDifficulty(context, raceDifficulty),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 8,
+                  ),
+                  decoration: BoxDecoration(
+                    color: cs.surfaceContainerLow,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: cs.surfaceContainerHighest),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(Icons.emoji_events, size: 16, color: cs.primary),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          tx(
+                            'Wyścig na żywo: $racePackSize biegaczy · ${raceDifficultyLabel(raceDifficulty)}',
+                            'Live race: $racePackSize runners · ${raceDifficultyLabel(raceDifficulty)}',
+                          ),
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            color: cs.onSurfaceVariant,
+                          ),
+                        ),
+                      ),
+                      Text(
+                        tx('Zmień', 'Change'),
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          color: cs.primary,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
             const SizedBox(height: 16),
             SizedBox(
               height: 64,
               child: FilledButton.icon(
-                icon: const Icon(Icons.play_arrow_rounded, size: 32),
+                icon: Icon(
+                  goalType == GoalType.aiCoach
+                      ? Icons.auto_awesome
+                      : Icons.play_arrow_rounded,
+                  size: 30,
+                ),
                 label: Text(
                   connected
-                      ? tx('Start', 'Start')
+                      ? (goalType == GoalType.aiCoach
+                            ? tx('Start z Trenerem AI', 'Start with AI Coach')
+                            : tx('Start', 'Start'))
                       : tx(
                           'Najpierw połącz bieżnię',
                           'Connect a treadmill first',
                         ),
                   style: const TextStyle(
-                    fontSize: 20,
+                    fontSize: 19,
                     fontWeight: FontWeight.w700,
                   ),
                 ),
                 onPressed: connected
-                    ? () => startWorkout(
-                        context,
-                        goal: goalType == GoalType.none
-                            ? Goal.none
-                            : Goal(goalType, goalValues[goalType]!),
-                      )
+                    ? () {
+                        final safeCeiling = aiHrCeiling
+                            .clamp(110.0, maxHr.toDouble())
+                            .roundToDouble();
+                        startWorkout(
+                          context,
+                          goal: switch (goalType) {
+                            GoalType.none => Goal.none,
+                            GoalType.hrZone => Goal(
+                              GoalType.hrZone,
+                              hrRange.start,
+                              value2: hrRange.end,
+                            ),
+                            GoalType.aiCoach => Goal(
+                              GoalType.aiCoach,
+                              aiDurationMin,
+                              value2: aiUseHrLimit ? safeCeiling : null,
+                              aiPreset: aiPreset,
+                              aiPrompt: aiPreset == AiCoachPreset.custom
+                                  ? _aiPromptCtrl.text.trim()
+                                  : null,
+                            ),
+                            _ => Goal(goalType, goalValues[goalType]!),
+                          },
+                        );
+                      }
                     : null,
               ),
             ),
           ],
         ),
       ),
+    );
+  }
+
+  Future<void> _pickDifficulty(
+    BuildContext context,
+    RaceDifficulty current,
+  ) async {
+    final chosen = await showModalBottomSheet<RaceDifficulty>(
+      context: context,
+      showDragHandle: true,
+      builder: (c) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              title: Text(
+                tx('Poziom stawki w wyścigu na żywo', 'Live race pack level'),
+                style: Theme.of(c).textTheme.titleMedium,
+              ),
+            ),
+            for (final d in RaceDifficulty.values)
+              ListTile(
+                leading: Icon(
+                  d == current
+                      ? Icons.radio_button_checked
+                      : Icons.radio_button_unchecked,
+                  color: d == current
+                      ? Theme.of(c).colorScheme.primary
+                      : null,
+                ),
+                title: Text(raceDifficultyLabel(d)),
+                onTap: () => Navigator.pop(c, d),
+              ),
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
+    );
+    if (chosen != null && context.mounted) {
+      context.read<SettingsStore>().setRanking(difficulty: chosen);
+    }
+  }
+}
+
+class _AiCoachSetupCard extends StatelessWidget {
+  final AiCoachPreset preset;
+  final double durationMin;
+  final bool useHrLimit;
+  final double hrCeiling;
+  final int maxHr;
+  final bool hasApiKey;
+  final TextEditingController promptCtrl;
+  final ValueChanged<AiCoachPreset> onPresetChanged;
+  final ValueChanged<double> onDurationChanged;
+  final ValueChanged<bool> onUseHrChanged;
+  final ValueChanged<double> onHrCeilingChanged;
+
+  const _AiCoachSetupCard({
+    required this.preset,
+    required this.durationMin,
+    required this.useHrLimit,
+    required this.hrCeiling,
+    required this.maxHr,
+    required this.hasApiKey,
+    required this.promptCtrl,
+    required this.onPresetChanged,
+    required this.onDurationChanged,
+    required this.onUseHrChanged,
+    required this.onHrCeilingChanged,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final ceilMax = maxHr.toDouble().clamp(140.0, 210.0);
+    final safeCeil = hrCeiling.clamp(110.0, ceilMax);
+
+    return Card(
+      margin: EdgeInsets.zero,
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Icon(Icons.auto_awesome, size: 17, color: cs.primary),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    tx('Nadzór trenera AI na żywo', 'Live AI Coach Supervision'),
+                    style: const TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                ),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 2,
+                  ),
+                  decoration: BoxDecoration(
+                    color: hasApiKey
+                        ? cs.primaryContainer
+                        : cs.surfaceContainerHighest,
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: Text(
+                    hasApiKey
+                        ? 'API + Guard'
+                        : tx('Asystent offline', 'Offline coach'),
+                    style: TextStyle(
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w700,
+                      color: hasApiKey
+                          ? cs.onPrimaryContainer
+                          : cs.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final p in AiCoachPreset.values)
+                  ChoiceChip(
+                    visualDensity: VisualDensity.compact,
+                    label: Text(aiCoachPresetLabel(p)),
+                    selected: preset == p,
+                    onSelected: (_) => onPresetChanged(p),
+                  ),
+              ],
+            ),
+            if (preset == AiCoachPreset.custom) ...[
+              const SizedBox(height: 8),
+              TextField(
+                controller: promptCtrl,
+                decoration: InputDecoration(
+                  isDense: true,
+                  labelText: tx('Twój cel dla trenera AI', 'Custom AI goal'),
+                  hintText: tx(
+                    'np. buduj tempo pod 5 km, utrzymuj kadencję',
+                    'e.g. build 5K pace, steady cadence',
+                  ),
+                  border: const OutlineInputBorder(),
+                ),
+              ),
+            ],
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Text(
+                  tx('Czas:', 'Duration:'),
+                  style: TextStyle(fontSize: 13, color: cs.onSurfaceVariant),
+                ),
+                Expanded(
+                  child: Slider(
+                    min: 15,
+                    max: 90,
+                    divisions: 15,
+                    value: durationMin.clamp(15, 90),
+                    onChanged: onDurationChanged,
+                  ),
+                ),
+                Text(
+                  '${durationMin.round()} min',
+                  style: const TextStyle(fontWeight: FontWeight.w700),
+                ),
+              ],
+            ),
+            SwitchListTile(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              title: Text(
+                tx(
+                  'Limit tętna bezpieczeństwa (${safeCeil.round()} bpm)',
+                  'Safety HR ceiling (${safeCeil.round()} bpm)',
+                ),
+              ),
+              value: useHrLimit,
+              onChanged: onUseHrChanged,
+            ),
+            if (useHrLimit)
+              Slider(
+                min: 110,
+                max: ceilMax,
+                divisions: ((ceilMax - 110) / 5).round().clamp(1, 30),
+                value: safeCeil,
+                onChanged: onHrCeilingChanged,
+              ),
+            Text(
+              hasApiKey
+                  ? tx(
+                      'Trener AI na żywo dobiera tempo i nachylenie co ~3 min na podstawie Twojego tętna i historii (~100 tokenów/ocena) + lokalny strażnik co 15 s.',
+                      'Live AI adjusts speed & incline every ~3 min from your HR & history (~100 tokens/check) + 15s local safety guard.',
+                    )
+                  : tx(
+                      'Brak klucza API — działa wbudowany adaptacyjny asystent (darmowy, offline). Klucz Gemini możesz dodać w Profil → Generator AI.',
+                      'No API key set — built-in adaptive offline coach active. Add a Gemini key in Profile → AI Generator for cloud AI coaching.',
+                    ),
+              style: TextStyle(fontSize: 11.5, color: cs.onSurfaceVariant),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _HrZonePicker extends StatelessWidget {
+  final RangeValues range;
+  final int maxHr;
+  final ValueChanged<RangeValues> onChanged;
+  const _HrZonePicker({
+    required this.range,
+    required this.maxHr,
+    required this.onChanged,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    const minBpm = 80.0;
+    final maxBpm = maxHr.toDouble().clamp(140.0, 210.0);
+    final cur = RangeValues(
+      range.start.clamp(minBpm, maxBpm - 10),
+      range.end.clamp(minBpm + 10, maxBpm),
+    );
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(
+          tx(
+            'Okno tętna (auto-tempo): ${cur.start.round()}–${cur.end.round()} bpm',
+            'HR window (auto-pace): ${cur.start.round()}–${cur.end.round()} bpm',
+          ),
+          style: const TextStyle(fontWeight: FontWeight.w700),
+        ),
+        RangeSlider(
+          min: minBpm,
+          max: maxBpm,
+          divisions: ((maxBpm - minBpm) / 5).round(),
+          values: cur,
+          onChanged: onChanged,
+        ),
+        Wrap(
+          spacing: 6,
+          children: [
+            for (final (label, f1, f2) in [
+              (tx('Spalanie (Z2)', 'Fat burn (Z2)'), 0.60, 0.70),
+              (tx('Aerobik (Z3)', 'Aerobic (Z3)'), 0.70, 0.80),
+              (tx('Mocno (Z4)', 'Tempo (Z4)'), 0.80, 0.90),
+            ])
+              ActionChip(
+                visualDensity: VisualDensity.compact,
+                label: Text(label),
+                onPressed: () => onChanged(
+                  RangeValues(
+                    (maxHr * f1).roundToDouble(),
+                    (maxHr * f2).roundToDouble(),
+                  ),
+                ),
+              ),
+          ],
+        ),
+        const SizedBox(height: 4),
+        Text(
+          tx(
+            'Aplikacja automatycznie dopasowuje prędkość bieżni, żeby utrzymać Twoje tętno w wybranym oknie.',
+            'The app automatically adjusts speed to keep your heart rate inside the target window.',
+          ),
+          style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
+        ),
+      ],
     );
   }
 }
@@ -209,7 +638,7 @@ class _WeeklyGoalCard extends StatelessWidget {
                       Text(
                         isEn
                             ? '${hist.streakDays}-day streak'
-                            : '${hist.streakDays} ${hist.streakDays == 1 ? 'dzień' : 'dni'} serii',
+                            : '${hist.streakDays} ${plPlural(hist.streakDays, 'dzień', 'dni', 'dni')} serii',
                         style: TextStyle(color: cs.onSurfaceVariant),
                       ),
                     ],
@@ -240,7 +669,7 @@ class _GoalSlider extends StatelessWidget {
       GoalType.time => (5.0, 120.0, 23, 'min'),
       GoalType.distance => (0.5, 42.0, 83, 'km'),
       GoalType.calories => (50.0, 1500.0, 29, 'kcal'),
-      GoalType.none => (0.0, 1.0, 1, ''),
+      _ => (0.0, 1.0, 1, ''),
     };
     return Row(
       children: [
@@ -367,7 +796,10 @@ class _DeviceCard extends StatelessWidget {
                     ),
               ),
               subtitle: dev.hrm != null
-                  ? Text('${dev.strapHr ?? '--'} bpm')
+                  ? Text(
+                      '${dev.strapHr ?? '--'} bpm'
+                      '${dev.hrmBattery != null ? ' · 🔋 ${dev.hrmBattery}%' : ''}',
+                    )
                   : null,
               trailing: dev.hrm != null
                   ? TextButton(
