@@ -566,6 +566,44 @@ Future<GitHubSyncResult> runCloudSync(
 }
 
 // ---------------------------------------------------------------------------
+String _formatBleErr(Object e) {
+  if (e is TimeoutException) {
+    return tx(
+      'Przekroczono czas połączenia z urządzeniem.',
+      'Device connection timed out.',
+    );
+  }
+  final raw = switch (e) {
+    PlatformException(:final message, :final code) =>
+      (message != null && message.isNotEmpty) ? message : code,
+    _ => e.toString().replaceFirst(RegExp(r'^Exception:\s*'), ''),
+  };
+  final lower = raw.toLowerCase();
+  if (lower.contains('turned off') || lower.contains('adapter is off')) {
+    return tx(
+      'Bluetooth jest wyłączony.',
+      'Bluetooth is turned off.',
+    );
+  }
+  if (lower.contains('permission')) {
+    return tx(
+      'Brak uprawnień Bluetooth lub lokalizacji.',
+      'Missing Bluetooth or location permissions.',
+    );
+  }
+  if (lower.contains('timeout') || lower.contains('timed out')) {
+    return tx(
+      'Przekroczono czas połączenia z urządzeniem.',
+      'Device connection timed out.',
+    );
+  }
+  return tx(
+    'Błąd połączenia Bluetooth: $raw',
+    'Bluetooth connection error: $raw',
+  );
+}
+
+// ---------------------------------------------------------------------------
 class DeviceManager extends ChangeNotifier {
   Treadmill? treadmill;
   HeartRateMonitor? hrm;
