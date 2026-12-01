@@ -12,8 +12,11 @@ class TreadmillData {
   /// Łączna liczba kroków zliczana przez bieżnię (tylko niektóre modele, np. FitShow)
   final int? steps;
 
-  /// Stan pauzy/zatrzymania raportowany sprzętowo przez bieżnię (np. przycisk Stop lub klucz bezpieczeństwa)
+  /// Stan pauzy/zatrzymania raportowany sprzętowo przez bieżnię (np. przycisk Stop/Pauza)
   final bool? hardwarePaused;
+
+  /// Wykryte zadziałanie klucza bezpieczeństwa lub błędu awaryjnego na bieżni
+  final bool? safetyStop;
 
   const TreadmillData({
     this.speedKmh,
@@ -24,6 +27,7 @@ class TreadmillData {
     this.elapsedS,
     this.steps,
     this.hardwarePaused,
+    this.safetyStop,
   });
 
   TreadmillData merge(TreadmillData next) => TreadmillData(
@@ -35,6 +39,7 @@ class TreadmillData {
     elapsedS: next.elapsedS ?? elapsedS,
     steps: next.steps ?? steps,
     hardwarePaused: next.hardwarePaused ?? hardwarePaused,
+    safetyStop: next.safetyStop ?? safetyStop,
   );
 
   bool sameValuesAs(TreadmillData other) =>
@@ -45,7 +50,8 @@ class TreadmillData {
       heartRate == other.heartRate &&
       elapsedS == other.elapsedS &&
       steps == other.steps &&
-      hardwarePaused == other.hardwarePaused;
+      hardwarePaused == other.hardwarePaused &&
+      safetyStop == other.safetyStop;
 }
 
 class Segment {
@@ -314,13 +320,10 @@ double strideLengthM(double heightCm, double kmh, {double inclinePct = 0}) {
   final h = heightCm / 100;
   final double factor;
   if (kmh < 6.5) {
-    // Chód: ok. 80–127 spm (przy 5 km/h ~ 0.41 * wzrost)
     factor = (0.21 + kmh * 0.04).clamp(0.28, 0.47);
   } else if (kmh < 7.5) {
-    // Płynne przejście chód -> trucht (~150 spm)
     factor = 0.47 - (kmh - 6.5) * 0.02;
   } else {
-    // Bieg: ok. 153–180 spm
     factor = (0.45 + (kmh - 7.5) * 0.042).clamp(0.45, 0.78);
   }
   final slopeAdj = 1.0 - (inclinePct.clamp(0.0, 15.0) * 0.008);

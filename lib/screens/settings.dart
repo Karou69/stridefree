@@ -1,9 +1,10 @@
-// Profil i ustawienia.
+// Profil i ustawienia (zsynchronizowane kontrolery, ranking FitShow, generator AI, chmura GitHub).
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../ai_generator.dart';
 import '../l10n.dart';
+import '../ranking.dart';
 import '../state.dart';
 import '../widgets.dart';
 import 'import.dart';
@@ -80,6 +81,74 @@ class SettingsScreen extends StatelessWidget {
               style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
             ),
           ]),
+          _Section(tx('Ranking i wyścig na żywo', 'Ranking & Live Race'), [
+            _SyncedTextField(
+              value: s.runnerName,
+              labelText: tx('Twoja nazwa w rankingu', 'Runner nickname'),
+              hintText: tx('Ty', 'You'),
+              onChanged: (v) => s.setRanking(name: v.trim()),
+            ),
+            const SizedBox(height: 4),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: Text(
+                tx(
+                  'Pokazuj ranking na żywo podczas biegu',
+                  'Show live race ranking during runs',
+                ),
+              ),
+              subtitle: Text(
+                tx(
+                  'Wirtualna stawka biegaczy i Twoje duchy na wzór FitShow',
+                  'FitShow-style virtual pack & personal ghost runners',
+                ),
+              ),
+              value: s.rankingEnabled,
+              onChanged: (v) => s.setRanking(enabled: v),
+            ),
+            if (s.rankingEnabled) ...[
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(
+                  tx(
+                    'Dodaj moje duchy (rekord PR, ostatni bieg)',
+                    'Include my ghosts (PR, last run)',
+                  ),
+                ),
+                value: s.rankingIncludeGhosts,
+                onChanged: (v) => s.setRanking(includeGhosts: v),
+              ),
+              _Row(
+                tx('Liczba biegaczy', 'Pack size'),
+                SegmentedButton<int>(
+                  showSelectedIcon: false,
+                  segments: const [
+                    ButtonSegment(value: 10, label: Text('10')),
+                    ButtonSegment(value: 20, label: Text('20')),
+                    ButtonSegment(value: 40, label: Text('40')),
+                  ],
+                  selected: {
+                    [10, 20, 40].contains(s.racePackSize) ? s.racePackSize : 20,
+                  },
+                  onSelectionChanged: (v) => s.setRanking(packSize: v.first),
+                ),
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final d in RaceDifficulty.values)
+                    ChoiceChip(
+                      visualDensity: VisualDensity.compact,
+                      label: Text(raceDifficultyLabel(d)),
+                      selected: s.raceDifficulty == d,
+                      onSelected: (_) => s.setRanking(difficulty: d),
+                    ),
+                ],
+              ),
+            ],
+          ]),
           _Section(tx('Cele', 'Goals'), [
             _Row(
               tx('Cel tygodniowy', 'Weekly goal'),
@@ -139,25 +208,11 @@ class SettingsScreen extends StatelessWidget {
                 ),
               ),
               value: s.smoothSpeedRamp,
-              onChanged: (v) => s.setNaturalSpeed(ramp: v),
-            ),
-            SwitchListTile(
-              contentPadding: EdgeInsets.zero,
-              title: Text(
-                tx('Naturalne wahania prędkości', 'Natural pace variations'),
-              ),
-              subtitle: Text(
-                tx(
-                  'Delikatne, losowe zmiany (±0,1–0,4 km/h) jak podczas biegu w terenie',
-                  'Subtle random shifts (±0.1–0.4 km/h) to mimic outdoor running',
-                ),
-              ),
-              value: s.naturalSpeedVariation,
-              onChanged: (v) => s.setNaturalSpeed(variation: v),
+              onChanged: s.setSmoothSpeedRamp,
             ),
           ]),
           const _GitHubSyncSection(),
-          _Section(tx('Generator AI (treningi i analiza)', 'AI Generator'), [
+          _Section(tx('Generator i trener AI', 'AI Generator & Coach'), [
             SegmentedButton<String>(
               segments: const [
                 ButtonSegment(value: 'gemini', label: Text('Google Gemini')),
@@ -167,48 +222,52 @@ class SettingsScreen extends StatelessWidget {
               onSelectionChanged: (v) => s.setAi(provider: v.first),
             ),
             const SizedBox(height: 10),
-            TextFormField(
-              initialValue: s.aiApiKey,
+            _SyncedTextField(
+              value: s.aiApiKey,
               obscureText: true,
-              decoration: InputDecoration(
-                labelText: tx('Klucz API', 'API Key'),
-                hintText: s.aiProvider == 'gemini' ? 'AIza...' : 'sk-...',
-                border: const OutlineInputBorder(),
-              ),
+              labelText: tx('Klucz API', 'API Key'),
+              hintText: s.aiProvider == 'gemini' ? 'AIza...' : 'sk-...',
               onChanged: (v) => s.setAi(apiKey: v.trim()),
             ),
             const SizedBox(height: 8),
-            TextFormField(
-              initialValue: s.aiModel,
-              decoration: InputDecoration(
-                labelText: tx('Model (opcjonalnie)', 'Model (optional)'),
-                hintText: s.aiProvider == 'gemini'
-                    ? kDefaultGeminiModel
-                    : 'gpt-4o-mini',
-                border: const OutlineInputBorder(),
-              ),
+            _SyncedTextField(
+              value: s.aiModel,
+              labelText: tx('Model (opcjonalnie)', 'Model (optional)'),
+              hintText: s.aiProvider == 'gemini'
+                  ? kDefaultGeminiModel
+                  : 'gpt-4o-mini',
               onChanged: (v) => s.setAi(model: v.trim()),
             ),
-            if (s.aiProvider != 'gemini') ...[
+            if (s.aiProvider == 'gemini') ...[
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 6,
+                children: [
+                  for (final m in kSuggestedGeminiModels)
+                    ActionChip(
+                      visualDensity: VisualDensity.compact,
+                      label: Text(m),
+                      onPressed: () => s.setAi(model: m),
+                    ),
+                ],
+              ),
+            ] else ...[
               const SizedBox(height: 8),
-              TextFormField(
-                initialValue: s.aiBaseUrl,
-                decoration: InputDecoration(
-                  labelText: tx(
-                    'Adres API (opcjonalnie, np. OpenRouter/Groq)',
-                    'Base URL (optional, e.g. OpenRouter/Groq)',
-                  ),
-                  hintText: 'https://api.openai.com/v1',
-                  border: const OutlineInputBorder(),
+              _SyncedTextField(
+                value: s.aiBaseUrl,
+                labelText: tx(
+                  'Adres API (opcjonalnie, np. OpenRouter/Groq)',
+                  'Base URL (optional, e.g. OpenRouter/Groq)',
                 ),
+                hintText: 'https://api.openai.com/v1',
                 onChanged: (v) => s.setAi(baseUrl: v.trim()),
               ),
             ],
             const SizedBox(height: 6),
             Text(
               tx(
-                'Klucz zapisywany jest wyłącznie na tym urządzeniu. Darmowy klucz wygenerujesz w Google AI Studio (aistudio.google.com).',
-                'Your key stays only on this device. Free keys are available at Google AI Studio (aistudio.google.com).',
+                'Klucz zapisywany jest wyłącznie na tym urządzeniu (oraz w ręcznej kopii zapasowej .json). Darmowy klucz wygenerujesz w Google AI Studio (aistudio.google.com).',
+                'Your key stays only on this device (and in manual .json backups). Free keys are available at Google AI Studio (aistudio.google.com).',
               ),
               style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
             ),
@@ -247,7 +306,11 @@ class SettingsScreen extends StatelessWidget {
                     ),
                   ),
                   trailing: Text(
-                    '${(s.maxHr * (0.4 + z * 0.1)).round()}–${(s.maxHr * (0.5 + z * 0.1)).round()} bpm',
+                    z == 1
+                        ? '<${(s.maxHr * 0.6).round()} bpm'
+                        : z == 5
+                        ? '≥${(s.maxHr * 0.9).round()} bpm'
+                        : '${(s.maxHr * (0.4 + z * 0.1)).round()}–${(s.maxHr * (0.5 + z * 0.1)).round()} bpm',
                   ),
                 ),
           ]),
@@ -364,6 +427,66 @@ class SettingsScreen extends StatelessWidget {
   }
 }
 
+class _SyncedTextField extends StatefulWidget {
+  final String value;
+  final String labelText;
+  final String hintText;
+  final bool obscureText;
+  final ValueChanged<String> onChanged;
+
+  const _SyncedTextField({
+    required this.value,
+    required this.labelText,
+    required this.hintText,
+    this.obscureText = false,
+    required this.onChanged,
+  });
+
+  @override
+  State<_SyncedTextField> createState() => _SyncedTextFieldState();
+}
+
+class _SyncedTextFieldState extends State<_SyncedTextField> {
+  late final TextEditingController _ctrl;
+  final _focus = FocusNode();
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl = TextEditingController(text: widget.value);
+  }
+
+  @override
+  void didUpdateWidget(covariant _SyncedTextField oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.value != _ctrl.text && !_focus.hasFocus) {
+      _ctrl.text = widget.value;
+    }
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    _focus.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return TextField(
+      controller: _ctrl,
+      focusNode: _focus,
+      obscureText: widget.obscureText,
+      decoration: InputDecoration(
+        labelText: widget.labelText,
+        hintText: widget.hintText,
+        border: const OutlineInputBorder(),
+      ),
+      onChanged: widget.onChanged,
+    );
+  }
+}
+
 class _GitHubSyncSection extends StatefulWidget {
   const _GitHubSyncSection();
 
@@ -413,24 +536,18 @@ class _GitHubSyncSectionState extends State<_GitHubSyncSection> {
     final s = context.watch<SettingsStore>();
     final cs = Theme.of(context).colorScheme;
     return _Section(tx('Chmura GitHub (kopia .gz)', 'GitHub Cloud (.gz sync)'), [
-      TextFormField(
-        initialValue: s.ghRepo,
-        decoration: InputDecoration(
-          labelText: tx('Prywatne repozytorium', 'Private repository'),
-          hintText: 'Karou69/stridefree-dane',
-          border: const OutlineInputBorder(),
-        ),
+      _SyncedTextField(
+        value: s.ghRepo,
+        labelText: tx('Prywatne repozytorium', 'Private repository'),
+        hintText: 'Karou69/stridefree-dane',
         onChanged: (v) => s.setGitHub(repo: v.trim()),
       ),
       const SizedBox(height: 8),
-      TextFormField(
-        initialValue: s.ghToken,
+      _SyncedTextField(
+        value: s.ghToken,
         obscureText: true,
-        decoration: InputDecoration(
-          labelText: tx('GitHub Token (PAT)', 'GitHub Token (PAT)'),
-          hintText: 'github_pat_...',
-          border: const OutlineInputBorder(),
-        ),
+        labelText: tx('GitHub Token (PAT)', 'GitHub Token (PAT)'),
+        hintText: 'github_pat_...',
         onChanged: (v) => s.setGitHub(token: v.trim()),
       ),
       SwitchListTile(

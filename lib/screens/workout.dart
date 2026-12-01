@@ -387,7 +387,31 @@ class _WorkoutHeader extends StatelessWidget {
             style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
           ),
         ],
-        if (wc.pausedByHardware)
+        if (wc.pausedBySafetyKey)
+          Container(
+            margin: const EdgeInsets.only(top: 8),
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: cs.errorContainer,
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Row(
+              children: [
+                Icon(Icons.warning_amber_rounded, color: cs.onErrorContainer),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    tx(
+                      'Zatrzymano kluczem bezpieczeństwa lub pas stanął (----). Po włożeniu klucza naciśnij Start na bieżni lub „Wznów”.',
+                      'Stopped by safety key or belt halt (----). Reinsert key and tap Start on treadmill or "Resume".',
+                    ),
+                    style: TextStyle(color: cs.onErrorContainer),
+                  ),
+                ),
+              ],
+            ),
+          )
+        else if (wc.pausedByHardware)
           Container(
             margin: const EdgeInsets.only(top: 8),
             padding: const EdgeInsets.all(10),
@@ -402,8 +426,8 @@ class _WorkoutHeader extends StatelessWidget {
                 Expanded(
                   child: Text(
                     tx(
-                      'Bieżnia została zatrzymana przyciskiem lub kluczem bezpieczeństwa. Naciśnij „Wznów”, aby kontynuować.',
-                      'Treadmill stopped via panel or safety key. Tap "Resume" to continue.',
+                      'Bieżnia zapauzowana z panelu (PAU). Naciśnij Kontynuuj na bieżni lub „Wznów” w aplikacji.',
+                      'Treadmill paused from panel (PAU). Tap Continue on treadmill or "Resume" in the app.',
                     ),
                     style: TextStyle(color: cs.onTertiaryContainer),
                   ),

@@ -123,6 +123,7 @@ class FitShowTreadmill extends Treadmill {
   final List<int> _rxBuffer = [];
 
   Timer? _pollTimer;
+  Timer? _startWatchdog;
   Future<void> _writeLock = Future.value();
   bool _writing = false;
   bool _disposed = false;
@@ -198,6 +199,7 @@ class FitShowTreadmill extends Treadmill {
         }
         if (s == BluetoothConnectionState.disconnected) {
           _pollTimer?.cancel();
+          _startWatchdog?.cancel();
           _queue.clear();
           _rxBuffer.clear();
         }
@@ -231,7 +233,7 @@ class FitShowTreadmill extends Treadmill {
     _send([fsInfo, fsInfoIncline]);
 
     _pollTimer = Timer.periodic(
-      const Duration(milliseconds: 650),
+      const Duration(milliseconds: 550),
       (_) => _pollStatus(),
     );
   }
@@ -240,7 +242,9 @@ class FitShowTreadmill extends Treadmill {
 
   void _pollStatus() {
     if (_disposed || _writing || _queue.isNotEmpty) return;
-    if (state != fsStateRunning && state != fsStateStarting) {
+    if (state != fsStateRunning &&
+        state != fsStateStarting &&
+        state != fsStatePaused) {
       if ((++_idleSkip & 1) == 1) return;
     }
     _enqueueRaw(_statusFrame);
@@ -315,8 +319,6 @@ class FitShowTreadmill extends Treadmill {
         return;
       }
 
-      // Bajt 0x03 może wystąpić wewnątrz ładunku (np. fsStateRunning == 0x03),
-      // dlatego weryfikujemy każdego kandydata na koniec ramki przez XOR.
       var matched = false;
       var searchFrom = startIdx + 3;
       while (searchFrom < _rxBuffer.length) {
@@ -381,16 +383,22 @@ class FitShowTreadmill extends Treadmill {
     }
 
     bool? hwPaused;
+    bool? safety;
     if (state == fsStateRunning) {
       _wasRunning = true;
       hwPaused = false;
-    } else if (_wasRunning &&
-        (state == fsStatePaused ||
-            state == fsStateEnd ||
-            state == fsStateNormal ||
-            state == fsStateStopping ||
-            state == fsStateSafety ||
-            state == fsStateError)) {
+      safety = false;
+    } else if (state == fsStateSafety || state == fsStateError) {
+      _wasRunning = false;
+      hwPaused = true;
+      safety = true;
+    } else if (state == fsStatePaused) {
+      if (_wasRunning) {
+        _wasRunning = false;
+        hwPaused = true;
+      }
+      safety = false;
+    } else if (_wasRunning && state != fsStateStarting) {
       _wasRunning = false;
       hwPaused = true;
     }
@@ -405,6 +413,7 @@ class FitShowTreadmill extends Treadmill {
           elapsedS: st.elapsedS,
           steps: st.steps > 0 ? st.steps : null,
           hardwarePaused: hwPaused,
+          safetyStop: safety,
         ),
       );
     }
@@ -419,26 +428,31 @@ class FitShowTreadmill extends Treadmill {
 
   @override
   Future<void> start() async {
+    _startWatchdog?.cancel();
     _resumingFromPause = state == fsStatePaused;
     _send([fsControl, fsCtrlStart]);
+    if (_targetSpeed > 0 || _targetIncline > 0) {
+      _pendingTarget = true;
+    }
     if (_resumingFromPause) {
-      Future.delayed(const Duration(milliseconds: 1200), () {
+      _startWatchdog = Timer(const Duration(milliseconds: 1200), () {
         if (_disposed || !_resumingFromPause || state != fsStatePaused) return;
         _resumingFromPause = false;
         _send([fsControl, fsCtrlStop]);
-        Future.delayed(const Duration(milliseconds: 350), () {
+        Future.delayed(const Duration(milliseconds: 650), () {
           if (_disposed) return;
+          if (_targetSpeed > 0 || _targetIncline > 0) {
+            _pendingTarget = true;
+          }
           _send([fsControl, fsCtrlStart]);
         });
       });
-    }
-    if (_targetSpeed > 0 || _targetIncline > 0) {
-      _pendingTarget = true;
     }
   }
 
   @override
   Future<void> pause() async {
+    _startWatchdog?.cancel();
     _resumingFromPause = false;
     _wasRunning = false;
     _send([fsControl, fsCtrlPause]);
@@ -446,6 +460,7 @@ class FitShowTreadmill extends Treadmill {
 
   @override
   Future<void> stop() async {
+    _startWatchdog?.cancel();
     _resumingFromPause = false;
     _wasRunning = false;
     _pendingTarget = false;
@@ -482,6 +497,7 @@ class FitShowTreadmill extends Treadmill {
     _resumingFromPause = false;
     _wasRunning = false;
     _pollTimer?.cancel();
+    _startWatchdog?.cancel();
     _queue.clear();
     _rxBuffer.clear();
     for (final s in _subs) {

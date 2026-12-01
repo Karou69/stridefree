@@ -228,9 +228,11 @@ class FtmsTreadmill extends Treadmill {
   TreadmillData _merged = const TreadmillData();
   Future<void> _writeLock = Future.value();
   List<int>? _lastCommand;
+  double? _lastTargetSpeed;
   bool _retryingControl = false;
   bool _paused = false;
-  bool _resumingFromPause = false;
+  bool _recoveringStart = false;
+  Timer? _startWatchdog;
   bool _disposed = false;
 
   FtmsTreadmill._(this.device);
@@ -273,7 +275,10 @@ class FtmsTreadmill extends Treadmill {
         dataC.onValueReceived.listen((v) {
           if (_data.isClosed) return;
           var parsed = parseTreadmillData(v);
-          if ((parsed.speedKmh ?? 0) >= 0.3 && _merged.hardwarePaused == true) {
+          if ((parsed.speedKmh ?? 0) >= 0.4 &&
+              (_merged.hardwarePaused == true || _merged.safetyStop == true)) {
+            _paused = false;
+            _recoveringStart = false;
             parsed = TreadmillData(
               speedKmh: parsed.speedKmh,
               inclinePct: parsed.inclinePct,
@@ -283,6 +288,7 @@ class FtmsTreadmill extends Treadmill {
               elapsedS: parsed.elapsedS,
               steps: parsed.steps,
               hardwarePaused: false,
+              safetyStop: false,
             );
           }
           _merged = _merged.merge(parsed);
@@ -339,17 +345,50 @@ class FtmsTreadmill extends Treadmill {
     if (_disposed || v.isEmpty || _data.isClosed) return;
     final op = v[0];
     bool? hwPaused;
-    if (op == 0x02 || op == 0x03) {
-      // 0x02: Stopped or Paused by user, 0x03: Stopped by safety key
+    bool? safety;
+    if (op == 0x01 || op == 0x02) {
+      // 0x01: Reset, 0x02: Stopped or Paused by user
+      _paused = true;
       hwPaused = true;
+      safety = false;
+    } else if (op == 0x03) {
+      // 0x03: Stopped by safety key
+      _paused = true;
+      hwPaused = true;
+      safety = true;
     } else if (op == 0x04) {
       // 0x04: Started or Resumed by user
+      _paused = false;
+      _recoveringStart = false;
       hwPaused = false;
+      safety = false;
     }
     if (hwPaused != null) {
-      _merged = _merged.merge(TreadmillData(hardwarePaused: hwPaused));
+      _merged = _merged.merge(
+        TreadmillData(hardwarePaused: hwPaused, safetyStop: safety),
+      );
       _data.add(_merged);
     }
+  }
+
+  Future<void> _resetAndStart() async {
+    if (_disposed || _recoveringStart || _paused) return;
+    _recoveringStart = true;
+    await _write([0x08, 0x01]);
+    await Future.delayed(const Duration(milliseconds: 600));
+    if (_disposed || _paused) {
+      _recoveringStart = false;
+      return;
+    }
+    await _write([0x00]);
+    await _write([0x07]);
+    if (_lastTargetSpeed != null && _lastTargetSpeed! >= minSpeed) {
+      await Future.delayed(const Duration(milliseconds: 250));
+      if (!_disposed && !_paused) {
+        await setSpeed(_lastTargetSpeed!);
+      }
+    }
+    _recoveringStart = false;
   }
 
   void _onControlResponse(List<int> v) {
@@ -358,22 +397,19 @@ class FtmsTreadmill extends Treadmill {
     final res = v[2];
     if (res == 0x01) {
       _retryingControl = false;
-      if (op == 0x07) _resumingFromPause = false;
       return;
     }
     debugPrint(
       'FTMS CP response op=0x${op.toRadixString(16)} res=0x${res.toRadixString(16)}',
     );
-    if (op == 0x07 && _resumingFromPause) {
-      _resumingFromPause = false;
-      unawaited(
-        _write([0x08, 0x01]).then((_) async {
-          await Future.delayed(const Duration(milliseconds: 350));
-          if (_disposed) return;
-          await _write([0x00]);
-          await _write([0x07]);
-        }),
-      );
+    // Jeśli bieżnia nie wspiera komendy Pauza (0x08, 0x02), przełącz na Stop (0x08, 0x01)
+    if (op == 0x08 && _paused && _lastCommand?.length == 2 && _lastCommand![1] == 0x02) {
+      unawaited(_write([0x08, 0x01]));
+      return;
+    }
+    // Jeśli bieżnia odrzuciła Start (0x07), bo była w fizycznej pauzie (PAU), zresetuj Stop -> Start
+    if (op == 0x07 && !_paused && res != 0x05) {
+      unawaited(_resetAndStart());
       return;
     }
     if (res == 0x05 && op != 0x00 && !_retryingControl) {
@@ -411,31 +447,45 @@ class FtmsTreadmill extends Treadmill {
 
   @override
   Future<void> start() async {
-    final wasPaused = _paused;
+    _startWatchdog?.cancel();
     _paused = false;
-    _resumingFromPause = wasPaused;
-    _merged = _merged.merge(const TreadmillData(hardwarePaused: false));
+    _recoveringStart = false;
+    _merged = _merged.merge(
+      const TreadmillData(hardwarePaused: false, safetyStop: false),
+    );
     await _write([0x00]);
     await _write([0x07]);
+    // Watchdog dla bieżni, które w stanie PAU ignorują samą komendę Start (0x07) bez błędu
+    _startWatchdog = Timer(const Duration(milliseconds: 1350), () {
+      if (_disposed || _paused || _recoveringStart) return;
+      if ((_merged.speedKmh ?? 0) < 0.3) {
+        unawaited(_resetAndStart());
+      }
+    });
   }
 
   @override
   Future<void> pause() {
+    _startWatchdog?.cancel();
     _paused = true;
-    _resumingFromPause = false;
+    _recoveringStart = false;
     return _write([0x08, 0x02]);
   }
 
   @override
   Future<void> stop() {
+    _startWatchdog?.cancel();
     _paused = false;
-    _resumingFromPause = false;
+    _recoveringStart = false;
+    _lastTargetSpeed = null;
     return _write([0x08, 0x01]);
   }
 
   @override
   Future<void> setSpeed(double kmh) {
-    final v = (kmh.clamp(minSpeed, maxSpeed) * 100).round();
+    final clamped = kmh.clamp(minSpeed, maxSpeed);
+    _lastTargetSpeed = clamped;
+    final v = (clamped * 100).round();
     return _write([0x02, v & 0xFF, (v >> 8) & 0xFF]);
   }
 
@@ -451,6 +501,7 @@ class FtmsTreadmill extends Treadmill {
   Future<void> disconnect() async {
     if (_disposed) return;
     _disposed = true;
+    _startWatchdog?.cancel();
     for (final s in _subs) {
       await s.cancel();
     }
@@ -509,6 +560,7 @@ class SimulatedTreadmill extends Treadmill {
         inclinePct: _incline,
         totalDistanceM: _dist.round(),
         heartRate: hr,
+        hardwarePaused: !_running && _speed < 0.1,
       ),
     );
   }
@@ -521,6 +573,7 @@ class SimulatedTreadmill extends Treadmill {
 
   @override
   Future<void> pause() async => _running = false;
+
   @override
   Future<void> stop() async {
     _running = false;
