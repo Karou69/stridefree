@@ -1,4 +1,4 @@
-// Ekran aktywnego treningu: odliczanie, metryki na żywo, zwijany ranking FitShow, nadzór trenera AI i sterowanie.
+// Ekran aktywnego treningu: odliczanie, metryki na żywo, ranking po prawej w poziomie, nadzór trenera AI z czatem i sterowanie.
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
@@ -50,6 +50,8 @@ class WorkoutScreen extends StatefulWidget {
 
 class _WorkoutScreenState extends State<WorkoutScreen> {
   bool _leaving = false;
+  MetricDetail? activeDetail;
+  bool rankingMinimized = false;
 
   @override
   void initState() {
@@ -168,26 +170,56 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
           child: LayoutBuilder(
             builder: (context, c) {
               final wide = c.maxWidth > 680;
-              const liveStats = _LiveWorkoutStats();
-              const controls = _Controls();
+              final liveStats = _LiveWorkoutStats(
+                activeDetail: activeDetail,
+                rankingMinimized: rankingMinimized,
+                onOpenDetail: (d) => setState(() => activeDetail = d),
+                onToggleMinimize: () =>
+                    setState(() => rankingMinimized = !rankingMinimized),
+              );
+
+              Widget rightSidePanel = const _Controls();
+              if (activeDetail != null) {
+                final settings = context.read<SettingsStore>();
+                rightSidePanel = MetricDetailPanel(
+                  detail: activeDetail!,
+                  distanceM: wc.distanceM,
+                  speedKmh: wc.speed,
+                  kcal: wc.kcal,
+                  elapsedSec: wc.elapsed,
+                  steps: wc.steps.round(),
+                  stepsEstimated: wc.stepsEstimated,
+                  elevationM: wc.elevationM,
+                  inclinePct: wc.incline,
+                  hr: wc.hr,
+                  maxHr: settings.maxHr,
+                  hrZone: settings.hrZone(wc.hr),
+                  heightCm: settings.heightCm,
+                  stepGoal: settings.stepGoal,
+                  race: wc.race,
+                  onSelectStepGoal: settings.setStepGoal,
+                  onClose: () => setState(() => activeDetail = null),
+                );
+              }
+
               return ListView(
                 padding: EdgeInsets.fromLTRB(16, isLandscape ? 8 : 0, 16, 12),
                 children: [
                   _WorkoutHeader(compact: isLandscape),
                   SizedBox(height: isLandscape ? 6 : 12),
                   if (wide)
-                    const Row(
+                    Row(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Expanded(child: liveStats),
-                        SizedBox(width: 16),
-                        Expanded(child: controls),
+                        const SizedBox(width: 16),
+                        Expanded(child: rightSidePanel),
                       ],
                     )
-                  else ...const [
-                    liveStats,
-                    SizedBox(height: 14),
-                    controls,
+                  else ...[
+                    if (activeDetail != null) rightSidePanel else liveStats,
+                    const SizedBox(height: 14),
+                    if (activeDetail == null) const _Controls(),
                   ],
                 ],
               );
@@ -402,8 +434,8 @@ class _WorkoutHeader extends StatelessWidget {
                 Expanded(
                   child: Text(
                     tx(
-                      'Zatrzymano kluczem bezpieczeństwa lub pas stanął (----). Po włożeniu klucza naciśnij Start na bieżni lub „Wznów”.',
-                      'Stopped by safety key or belt halt (----). Reinsert key and tap Start on treadmill or "Resume".',
+                      'Zatrzymano kluczem bezpieczeństwa. Po włożeniu klucza naciśnij Start na bieżni lub „Wznów”.',
+                      'Stopped by safety key. Reinsert key and tap Start on treadmill or "Resume".',
                     ),
                     style: TextStyle(color: cs.onErrorContainer),
                   ),
@@ -483,6 +515,40 @@ class _AiCoachLiveBanner extends StatelessWidget {
   final WorkoutController wc;
   final bool compact;
   const _AiCoachLiveBanner({required this.wc, required this.compact});
+
+  Future<void> _promptAi(BuildContext context) async {
+    final ctrl = TextEditingController();
+    final req = await showDialog<String>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: Text(tx('Powiedz coś Trenerowi AI', 'Tell AI Coach')),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          decoration: InputDecoration(
+            hintText: tx(
+              'np. zwolnij trochę, ciężko mi / zrób mocniejszy interwał',
+              'e.g. slow down a bit, hard effort / push harder',
+            ),
+            border: const OutlineInputBorder(),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(c),
+            child: Text(tx('Anuluj', 'Cancel')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(c, ctrl.text.trim()),
+            child: Text(tx('Wyślij', 'Send')),
+          ),
+        ],
+      ),
+    );
+    if (req != null && req.isNotEmpty && context.mounted) {
+      await context.read<WorkoutController>().sendAiCoachMessage(req);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -601,7 +667,7 @@ class _AiCoachLiveBanner extends StatelessWidget {
                 ),
                 const SizedBox(width: 6),
                 InkWell(
-                  onTap: wc.aiCoachBusy ? null : wc.triggerAiCheckNow,
+                  onTap: wc.aiCoachBusy ? null : () => _promptAi(context),
                   borderRadius: BorderRadius.circular(8),
                   child: Container(
                     padding: const EdgeInsets.symmetric(
@@ -615,7 +681,7 @@ class _AiCoachLiveBanner extends StatelessWidget {
                       borderRadius: BorderRadius.circular(8),
                     ),
                     child: Text(
-                      tx('Zapytaj AI', 'Ask AI'),
+                      tx('Napisz do AI', 'Talk to AI'),
                       style: TextStyle(
                         fontSize: 11,
                         fontWeight: FontWeight.w700,
@@ -634,7 +700,17 @@ class _AiCoachLiveBanner extends StatelessWidget {
 }
 
 class _LiveWorkoutStats extends StatefulWidget {
-  const _LiveWorkoutStats();
+  final MetricDetail? activeDetail;
+  final bool rankingMinimized;
+  final ValueChanged<MetricDetail?> onOpenDetail;
+  final VoidCallback onToggleMinimize;
+
+  const _LiveWorkoutStats({
+    required this.activeDetail,
+    required this.rankingMinimized,
+    required this.onOpenDetail,
+    required this.onToggleMinimize,
+  });
 
   @override
   State<_LiveWorkoutStats> createState() => _LiveWorkoutStatsState();
@@ -642,8 +718,6 @@ class _LiveWorkoutStats extends StatefulWidget {
 
 class _LiveWorkoutStatsState extends State<_LiveWorkoutStats> {
   bool _showPaceHero = false;
-  bool _rankingMinimized = false;
-  MetricDetail? _activeDetail;
 
   @override
   Widget build(BuildContext context) {
@@ -709,45 +783,24 @@ class _LiveWorkoutStatsState extends State<_LiveWorkoutStats> {
               ),
             ],
           ),
-          if (wc.race.active && _activeDetail != MetricDetail.ranking) ...[
+          if (wc.race.active &&
+              widget.activeDetail != MetricDetail.ranking) ...[
             SizedBox(height: isLandscape ? 4 : 8),
             LiveRankingBar(
               race: wc.race,
-              minimized: _rankingMinimized,
-              onTap: () => setState(() => _activeDetail = MetricDetail.ranking),
-              onToggleMinimize: () =>
-                  setState(() => _rankingMinimized = !_rankingMinimized),
+              minimized: widget.rankingMinimized,
+              onTap: () => widget.onOpenDetail(MetricDetail.ranking),
+              onToggleMinimize: widget.onToggleMinimize,
             ),
           ],
           SizedBox(height: isLandscape ? 6 : 10),
-          if (_activeDetail != null)
-            MetricDetailPanel(
-              detail: _activeDetail!,
-              distanceM: wc.distanceM,
-              speedKmh: wc.speed,
-              kcal: wc.kcal,
-              elapsedSec: wc.elapsed,
-              steps: wc.steps.round(),
-              stepsEstimated: wc.stepsEstimated,
-              elevationM: wc.elevationM,
-              inclinePct: wc.incline,
-              hr: hr,
-              maxHr: settings.maxHr,
-              hrZone: zone,
-              heightCm: settings.heightCm,
-              stepGoal: settings.stepGoal,
-              race: wc.race,
-              onSelectStepGoal: settings.setStepGoal,
-              onClose: () => setState(() => _activeDetail = null),
-            )
-          else
-            _Metrics(
-              wc: wc,
-              hr: hr,
-              zone: zone,
-              compact: isLandscape,
-              onOpenDetail: (d) => setState(() => _activeDetail = d),
-            ),
+          _Metrics(
+            wc: wc,
+            hr: hr,
+            zone: zone,
+            compact: isLandscape,
+            onOpenDetail: widget.onOpenDetail,
+          ),
         ],
       ),
     );

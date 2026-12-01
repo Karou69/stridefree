@@ -1,4 +1,4 @@
-// Ranking biegowy i wyścig na żywo w stylu FitShow (rywalizacja na żywo, duchy PR, liga, rekordy i zwijany pasek).
+// Ranking biegowy i wyścig na żywo w stylu FitShow (rywalizacja na żywo, duchy PR, liga, rekordy, kompaktowy widok poziomy).
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -324,7 +324,7 @@ class LiveRaceEngine {
 }
 
 // ---------------------------------------------------------------------------
-// Rekordy dystansowe (sliding window po speedSamples) & Liga tygodniowa
+// Rekordy dystansowe & Liga tygodniowa
 // ---------------------------------------------------------------------------
 
 class DistancePr {
@@ -741,7 +741,12 @@ class LiveRankingBar extends StatelessWidget {
 
 class LiveRankingDetail extends StatelessWidget {
   final LiveRaceEngine race;
-  const LiveRankingDetail({super.key, required this.race});
+  final bool compact;
+  const LiveRankingDetail({
+    super.key,
+    required this.race,
+    this.compact = false,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -759,13 +764,22 @@ class LiveRankingDetail extends StatelessWidget {
     final leaderDist = list.first.distanceM;
     final spanM = (leaderDist - list.last.distanceM).clamp(20.0, 50000.0);
 
+    final radius = compact ? 1 : 2;
     final shownIndices = <int>{0};
-    for (var i = userIdx - 2; i <= userIdx + 2; i++) {
+    for (var i = userIdx - radius; i <= userIdx + radius; i++) {
       if (i >= 0 && i < list.length) shownIndices.add(i);
+    }
+    if (compact && shownIndices.length < 4 && list.length >= 4) {
+      if (userIdx == list.length - 1 && userIdx - 2 >= 0) {
+        shownIndices.add(userIdx - 2);
+      } else if (userIdx == 0 && 2 < list.length) {
+        shownIndices.add(2);
+      }
     }
     final sortedIndices = shownIndices.toList()..sort();
 
     return Column(
+      mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Row(
@@ -776,21 +790,24 @@ class LiveRankingDetail extends StatelessWidget {
                 'Miejsce ${race.userPlace} z ${race.totalRunners}',
                 'Place ${race.userPlace} of ${race.totalRunners}',
               ),
-              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+              style: TextStyle(
+                fontSize: compact ? 15 : 18,
+                fontWeight: FontWeight.w800,
+              ),
             ),
             Text(
               'Top ${(100 - race.percentile).round().clamp(1, 100)}%',
               style: TextStyle(
-                fontSize: 13,
+                fontSize: compact ? 12 : 13,
                 fontWeight: FontWeight.w700,
                 color: cs.primary,
               ),
             ),
           ],
         ),
-        const SizedBox(height: 8),
+        SizedBox(height: compact ? 4 : 8),
         SizedBox(
-          height: 22,
+          height: compact ? 16 : 22,
           child: LayoutBuilder(
             builder: (context, c) {
               final w = c.maxWidth - 14;
@@ -798,7 +815,7 @@ class LiveRankingDetail extends StatelessWidget {
                 alignment: Alignment.centerLeft,
                 children: [
                   Container(
-                    height: 6,
+                    height: 5,
                     decoration: BoxDecoration(
                       color: cs.surfaceContainerHighest,
                       borderRadius: BorderRadius.circular(3),
@@ -812,8 +829,8 @@ class LiveRankingDetail extends StatelessWidget {
                                 .clamp(0.0, 1.0) *
                             w,
                         child: Container(
-                          width: 8,
-                          height: 8,
+                          width: 7,
+                          height: 7,
                           decoration: BoxDecoration(
                             shape: BoxShape.circle,
                             color: r.isGhost
@@ -830,8 +847,8 @@ class LiveRankingDetail extends StatelessWidget {
                         ) *
                         w,
                     child: Container(
-                      width: 14,
-                      height: 14,
+                      width: 13,
+                      height: 13,
                       decoration: BoxDecoration(
                         shape: BoxShape.circle,
                         color: cs.primary,
@@ -844,21 +861,23 @@ class LiveRankingDetail extends StatelessWidget {
             },
           ),
         ),
-        const SizedBox(height: 8),
+        SizedBox(height: compact ? 4 : 8),
         for (var k = 0; k < sortedIndices.length; k++) ...[
           if (k > 0 && sortedIndices[k] - sortedIndices[k - 1] > 1)
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 1),
-              child: Text(
-                '• • •',
-                textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 10, color: cs.onSurfaceVariant),
+            Text(
+              '• • •',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: 9,
+                height: 1.1,
+                color: cs.onSurfaceVariant,
               ),
             ),
           _RunnerRow(
             runner: list[sortedIndices[k]],
             userDistM: userDist,
             cs: cs,
+            compact: compact,
           ),
         ],
       ],
@@ -870,10 +889,12 @@ class _RunnerRow extends StatelessWidget {
   final RaceRunner runner;
   final double userDistM;
   final ColorScheme cs;
+  final bool compact;
   const _RunnerRow({
     required this.runner,
     required this.userDistM,
     required this.cs,
+    this.compact = false,
   });
 
   @override
@@ -884,8 +905,11 @@ class _RunnerRow extends StatelessWidget {
         : (gap >= 0 ? '+$gap m' : '$gap m');
 
     return Container(
-      margin: const EdgeInsets.symmetric(vertical: 2),
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+      margin: EdgeInsets.symmetric(vertical: compact ? 1.5 : 2),
+      padding: EdgeInsets.symmetric(
+        horizontal: 8,
+        vertical: compact ? 3.5 : 5,
+      ),
       decoration: BoxDecoration(
         color: runner.isUser
             ? cs.primaryContainer.withValues(alpha: 0.75)
@@ -908,14 +932,14 @@ class _RunnerRow extends StatelessWidget {
               ),
             ),
           ),
-          Text(runner.avatar, style: const TextStyle(fontSize: 13)),
+          Text(runner.avatar, style: TextStyle(fontSize: compact ? 12 : 13)),
           const SizedBox(width: 6),
           Expanded(
             child: Text(
               runner.name,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
-                fontSize: 12.5,
+                fontSize: compact ? 12 : 12.5,
                 fontWeight: runner.isUser ? FontWeight.w800 : FontWeight.w600,
                 color: runner.isUser ? cs.onPrimaryContainer : cs.onSurface,
               ),
@@ -932,7 +956,7 @@ class _RunnerRow extends StatelessWidget {
           ),
           const SizedBox(width: 8),
           SizedBox(
-            width: 60,
+            width: 58,
             child: Text(
               gapStr,
               textAlign: TextAlign.end,

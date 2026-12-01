@@ -1,5 +1,5 @@
 // Generator paczek treningów (z makro-blokami: łuki/półkola, interwały, piramidy, fale),
-// analiza pojedynczego biegu i całych okresów (30 dni / rok) oraz nadzór trenera AI na żywo.
+// analiza pojedynczego biegu i okresów (30 dni / rok) oraz nadzór trenera AI na żywo z poleceniami tekstowymi.
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
@@ -128,7 +128,7 @@ Future<String> _callAi({
               'generationConfig': {
                 if (jsonMode) 'responseMimeType': 'application/json',
                 if (maxTokens != null) 'maxOutputTokens': maxTokens,
-                'temperature': 0.65,
+                'temperature': 0.6,
               },
             }),
           ),
@@ -188,7 +188,7 @@ Future<String> _callAi({
               ],
               if (useJsonFormat) 'response_format': {'type': 'json_object'},
               if (maxTokens != null) 'max_tokens': maxTokens,
-              'temperature': 0.65,
+              'temperature': 0.6,
             }),
           ),
         );
@@ -307,7 +307,6 @@ Future<String> analyzeWorkoutWithAi({
   return text.trim();
 }
 
-/// Analiza zbiorcza okresu z Historii (np. ostatnie 30 dni, ten tydzień, cały rok).
 Future<String> analyzePeriodWithAi({
   required String provider,
   required String apiKey,
@@ -409,7 +408,8 @@ Future<AiSupervisionDecision> superviseWorkoutWithAi({
   required int hrTrendBpmPerMin,
   required int maxHr,
   required int? targetHrCeiling,
-  required String? userManualNote,
+  required String? userRequest,
+  required String? coachPreference,
   required String lastDecisionSummary,
   required String compactHistoryContext,
 }) async {
@@ -421,10 +421,10 @@ Future<AiSupervisionDecision> superviseWorkoutWithAi({
   final systemPrompt =
       'Live treadmill coach. Return ONLY JSON. $lang, max 14 words in "msg".\n'
       'Allowed modes: warmup|build|steady|push|recover|cooldown.\n'
-      'Speed range: ${minSpeed.toStringAsFixed(1)}..${maxSpeed.toStringAsFixed(1)} km/h. '
-      'Change speed safely (max ±2.0 km/h from current). $incRule\n'
-      'Respect HR ceiling if provided. Plan cooldown in final 3 minutes.\n'
-      'Schema:{"speed":7.5,"incline":0,"mode":"steady","nextSec":180,"msg":"..."}';
+      'Speed bounds: ${minSpeed.toStringAsFixed(1)}..${maxSpeed.toStringAsFixed(1)} km/h. $incRule\n'
+      'CRITICAL: Do NOT keep increasing speed every check-in! Once past 3m warm-up, hold a steady sustainable pace matching user history and preset (usually 5.5..8.5 km/h unless user is faster), changing by max ±1.0 km/h only when HR or user request calls for it.\n'
+      'ALWAYS obey UserRequest immediately (e.g. if user asks to slow down, reduce speed!). Respect HR ceiling and cool down in last 3m.\n'
+      'Schema:{"speed":6.5,"incline":0,"mode":"steady","nextSec":180,"msg":"..."}';
 
   final remMin = ((targetDurationSec - elapsedSec) / 60)
       .clamp(0, 180)
@@ -440,7 +440,9 @@ Future<AiSupervisionDecision> superviseWorkoutWithAi({
       '$compactHistoryContext\n'
       'Goal:$goalStr(${(targetDurationSec / 60).round()}m);Elapsed=${(elapsedSec / 60).toStringAsFixed(1)}m;Left=${remMin}m\n'
       'Now:spd=${currentSpeed.toStringAsFixed(1)},inc=${currentIncline.toStringAsFixed(1)}%,$hrInfo\n'
-      'Prev:$lastDecisionSummary${userManualNote != null ? ';Note:$userManualNote' : ''}';
+      'Prev:$lastDecisionSummary'
+      '${coachPreference != null && coachPreference.isNotEmpty ? ';Pref:$coachPreference' : ''}'
+      '${userRequest != null && userRequest.isNotEmpty ? '\nUserRequest:$userRequest' : ''}';
 
   final raw = await _callAi(
     provider: provider,
@@ -456,8 +458,9 @@ Future<AiSupervisionDecision> superviseWorkoutWithAi({
 
   final j = jsonDecode(_stripJsonObject(raw)) as Map;
   final rawSpd = (j['speed'] as num?)?.toDouble() ?? currentSpeed;
-  final lowSafe = (currentSpeed - 2.2).clamp(minSpeed, maxSpeed);
-  final highSafe = (currentSpeed + 2.2).clamp(minSpeed, maxSpeed);
+  final maxDelta = (userRequest != null && userRequest.isNotEmpty) ? 3.5 : 1.5;
+  final lowSafe = (currentSpeed - maxDelta).clamp(minSpeed, maxSpeed);
+  final highSafe = (currentSpeed + maxDelta).clamp(minSpeed, maxSpeed);
   final spd = double.parse(
     rawSpd.clamp(lowSafe, highSafe).clamp(minSpeed, maxSpeed).toStringAsFixed(1),
   );
@@ -480,13 +483,13 @@ Future<AiSupervisionDecision> superviseWorkoutWithAi({
     mode: mode,
     nextCheckSec: nextSec,
     message: (msg == null || msg.isEmpty)
-        ? tx('Kontynuuj równym tempem.', 'Keep a steady pace.')
+        ? tx('Utrzymuj równe, komfortowe tempo.', 'Hold a steady, comfortable pace.')
         : msg,
     fromAi: true,
   );
 }
 
-/// Niezawodny lokalny silnik adaptacyjny (działa bez internetu lub przy błędzie API).
+/// Niezawodny lokalny silnik adaptacyjny (działa bez internetu, reaguje też na polecenia tekstowe).
 AiSupervisionDecision localCoachDecision({
   required AiCoachPreset preset,
   required int targetDurationSec,
@@ -501,29 +504,115 @@ AiSupervisionDecision localCoachDecision({
   required int maxHr,
   required int? targetHrCeiling,
   required bool isApiOffline,
+  String? userRequest,
 }) {
-  final frac = targetDurationSec > 0
-      ? (elapsedSec / targetDurationSec).clamp(0.0, 1.0)
-      : 0.5;
-  final remaining = targetDurationSec - elapsedSec;
-
   double clampSpd(double v) =>
       double.parse(v.clamp(minSpeed, maxSpeed).toStringAsFixed(1));
 
+  // Obsługa bezpośredniej prośby tekstowej w trybie offline
+  final req = (userRequest ?? '').trim().toLowerCase();
+  if (req.isNotEmpty) {
+    final numMatch = RegExp(r'(\d+(?:[.,]\d+)?)').firstMatch(req);
+    final askedNum = numMatch != null
+        ? double.tryParse(numMatch[1]!.replaceAll(',', '.'))
+        : null;
+
+    if (req.contains('woln') ||
+        req.contains('zwoln') ||
+        req.contains('lżej') ||
+        req.contains('lzej') ||
+        req.contains('zmęcz') ||
+        req.contains('cięż') ||
+        req.contains('slow') ||
+        req.contains('eas')) {
+      final spd = clampSpd(
+        (askedNum != null && askedNum >= 2.0 && askedNum <= maxSpeed)
+            ? askedNum
+            : currentSpeed - 1.0,
+      );
+      return AiSupervisionDecision(
+        targetSpeed: spd,
+        targetIncline: (!supportsIncline || manualIncline) ? null : 0.0,
+        mode: 'recover',
+        nextCheckSec: 180,
+        message: tx(
+          'Zwalniam zgodnie z prośbą do ${spd.toStringAsFixed(1)} km/h.',
+          'Slowing down as requested to ${spd.toStringAsFixed(1)} km/h.',
+        ),
+        fromAi: false,
+      );
+    }
+    if (req.contains('marsz') ||
+        req.contains('walk') ||
+        req.contains('odpocz') ||
+        req.contains('schłodz') ||
+        req.contains('rest')) {
+      final spd = clampSpd(4.5);
+      return AiSupervisionDecision(
+        targetSpeed: spd,
+        targetIncline: (!supportsIncline || manualIncline) ? null : 0.0,
+        mode: 'recover',
+        nextCheckSec: 150,
+        message: tx(
+          'Przechodzimy w spokojny marsz ${spd.toStringAsFixed(1)} km/h.',
+          'Switching to an easy walk at ${spd.toStringAsFixed(1)} km/h.',
+        ),
+        fromAi: false,
+      );
+    }
+    if (req.contains('szybc') ||
+        req.contains('przysp') ||
+        req.contains('mocn') ||
+        req.contains('fast') ||
+        req.contains('push')) {
+      final spd = clampSpd(
+        (askedNum != null && askedNum >= 2.0 && askedNum <= maxSpeed)
+            ? askedNum
+            : currentSpeed + 1.0,
+      );
+      return AiSupervisionDecision(
+        targetSpeed: spd,
+        mode: 'push',
+        nextCheckSec: 150,
+        message: tx(
+          'Przyspieszam zgodnie z prośbą do ${spd.toStringAsFixed(1)} km/h!',
+          'Picking up the pace to ${spd.toStringAsFixed(1)} km/h!',
+        ),
+        fromAi: false,
+      );
+    }
+    final spd = clampSpd(
+      (askedNum != null && askedNum >= 2.0 && askedNum <= maxSpeed)
+          ? askedNum
+          : currentSpeed,
+    );
+    return AiSupervisionDecision(
+      targetSpeed: spd,
+      mode: 'steady',
+      nextCheckSec: 180,
+      message: tx(
+        'Przyjęto — utrzymuję tempo ${spd.toStringAsFixed(1)} km/h.',
+        'Got it — holding ${spd.toStringAsFixed(1)} km/h.',
+      ),
+      fromAi: false,
+    );
+  }
+
+  final remaining = targetDurationSec - elapsedSec;
   final double? baseInc = (!supportsIncline || manualIncline)
       ? null
       : (preset == AiCoachPreset.fatBurn ? 2.0 : 1.0).clamp(0.0, maxIncline);
 
   if (elapsedSec < 180 && targetDurationSec >= 480) {
-    final spd = clampSpd(elapsedSec < 60 ? 4.2 : 5.2);
+    final spd = clampSpd(elapsedSec < 60 ? 4.2 : 5.0);
     return AiSupervisionDecision(
       targetSpeed: spd,
       targetIncline: (!supportsIncline || manualIncline) ? null : 0.0,
       mode: 'warmup',
       nextCheckSec: 90,
       message: tx(
-        'Rozgrzewka: rozkręcamy tempo do ${spd.toStringAsFixed(1)} km/h.',
-        'Warm-up: easing up to ${spd.toStringAsFixed(1)} km/h.',
+        'Rozgrzewka: spokojne tempo ${spd.toStringAsFixed(1)} km/h.',
+        'Warm-up: easy ${spd.toStringAsFixed(1)} km/h.',
       ),
       fromAi: false,
     );
@@ -537,8 +626,8 @@ AiSupervisionDecision localCoachDecision({
       mode: 'cooldown',
       nextCheckSec: 90,
       message: tx(
-        'Schłodzenie: spokojny marsz ${spd.toStringAsFixed(1)} km/h na wyciszenie.',
-        'Cool-down: easy ${spd.toStringAsFixed(1)} km/h to bring HR down.',
+        'Schłodzenie: spokojny marsz ${spd.toStringAsFixed(1)} km/h.',
+        'Cool-down: easy ${spd.toStringAsFixed(1)} km/h.',
       ),
       fromAi: false,
     );
@@ -561,17 +650,17 @@ AiSupervisionDecision localCoachDecision({
   }
 
   final (targetZLow, targetZHigh, defaultCruise) = switch (preset) {
-    AiCoachPreset.fatBurn => (0.60, 0.72, 6.2),
-    AiCoachPreset.endurance => (0.68, 0.80, 7.8),
-    AiCoachPreset.intervals => (0.72, 0.86, 8.5),
-    AiCoachPreset.recovery => (0.52, 0.64, 5.2),
-    AiCoachPreset.custom => (0.65, 0.78, 7.2),
+    AiCoachPreset.fatBurn => (0.60, 0.72, 5.8),
+    AiCoachPreset.endurance => (0.68, 0.80, 7.2),
+    AiCoachPreset.intervals => (0.72, 0.86, 8.0),
+    AiCoachPreset.recovery => (0.52, 0.64, 5.0),
+    AiCoachPreset.custom => (0.65, 0.78, 6.8),
   };
 
   if (preset == AiCoachPreset.intervals) {
     final cycle = (elapsedSec - 180) ~/ 120;
     final wantPush = cycle.isEven && (hr == null || hr < (maxHr * 0.85));
-    final spd = clampSpd(wantPush ? defaultCruise + 2.0 : defaultCruise - 2.0);
+    final spd = clampSpd(wantPush ? defaultCruise + 1.8 : defaultCruise - 1.8);
     return AiSupervisionDecision(
       targetSpeed: spd,
       targetIncline: baseInc,
@@ -580,30 +669,28 @@ AiSupervisionDecision localCoachDecision({
       message: wantPush
           ? tx(
               'Interwał: przyspieszam do ${spd.toStringAsFixed(1)} km/h!',
-              'Interval surge: pushing to ${spd.toStringAsFixed(1)} km/h!',
+              'Interval surge: ${spd.toStringAsFixed(1)} km/h!',
             )
           : tx(
-              'Aktywny odpoczynek: ${spd.toStringAsFixed(1)} km/h, wyrównaj oddech.',
-              'Active recovery at ${spd.toStringAsFixed(1)} km/h, catch your breath.',
+              'Odpoczynek: ${spd.toStringAsFixed(1)} km/h, wyrównaj oddech.',
+              'Recovery at ${spd.toStringAsFixed(1)} km/h.',
             ),
       fromAi: false,
     );
   }
 
+  // Po rozgrzewce trzymamy równe tempo bez samoczynnego ciągłego przyspieszania
   var nextSpd = currentSpeed < 4.5 ? defaultCruise : currentSpeed;
   var mode = 'steady';
   if (hr != null && hr > 0) {
     final pct = hr / maxHr;
     if (pct < targetZLow) {
-      nextSpd += 0.4;
+      nextSpd += 0.3;
       mode = 'build';
     } else if (pct > targetZHigh) {
       nextSpd -= 0.4;
       mode = 'recover';
     }
-  } else if (frac < 0.7) {
-    nextSpd = (defaultCruise + frac * 1.2).clamp(minSpeed, maxSpeed);
-    mode = 'build';
   }
   final spd = clampSpd(nextSpd);
 
@@ -611,15 +698,15 @@ AiSupervisionDecision localCoachDecision({
     targetSpeed: spd,
     targetIncline: baseInc,
     mode: mode,
-    nextCheckSec: 150,
+    nextCheckSec: 180,
     message: isApiOffline
         ? tx(
-            'Asystent lokalny: tempo ${spd.toStringAsFixed(1)} km/h (${aiCoachModeLabel(mode).toLowerCase()}).',
-            'Offline coach: ${spd.toStringAsFixed(1)} km/h (${aiCoachModeLabel(mode).toLowerCase()}).',
+            'Asystent lokalny: równe tempo ${spd.toStringAsFixed(1)} km/h.',
+            'Offline coach: steady ${spd.toStringAsFixed(1)} km/h.',
           )
         : tx(
-            'Dobre tempo ${spd.toStringAsFixed(1)} km/h — utrzymuj rytm.',
-            'Good pace at ${spd.toStringAsFixed(1)} km/h — hold this rhythm.',
+            'Równe tempo ${spd.toStringAsFixed(1)} km/h — utrzymuj rytm.',
+            'Steady ${spd.toStringAsFixed(1)} km/h — keep this rhythm.',
           ),
     fromAi: false,
   );
@@ -669,7 +756,6 @@ List<Segment> _expandAiSegmentBlock(
 
   final type = (rs['type'] as String?)?.trim().toLowerCase() ?? 'flat';
 
-  // 1) Półkole / dzwon sinusoidalny (arch / bell)
   if (type == 'arch' || type == 'bell' || type == 'dome') {
     final total = ((rs['durationSec'] as num?)?.toInt() ?? 600).clamp(60, 7200);
     final minS = spdClamp(rs['minSpeed'] as num? ?? rs['speed'] as num?, 5.0);
@@ -700,7 +786,6 @@ List<Segment> _expandAiSegmentBlock(
     return out;
   }
 
-  // 2) Cykle interwałowe (intervals / cycles)
   if (type == 'intervals' || type == 'interval' || type == 'cycles') {
     final reps = ((rs['reps'] as num?)?.toInt() ?? 6).clamp(1, 30);
     final fastSec = ((rs['fastSec'] as num?)?.toInt() ?? 45).clamp(15, 1800);
@@ -717,7 +802,6 @@ List<Segment> _expandAiSegmentBlock(
     ];
   }
 
-  // 3) Piramida (pyramid)
   if (type == 'pyramid') {
     final steps = ((rs['steps'] as num?)?.toInt() ?? 4).clamp(2, 10);
     final stepSec = ((rs['stepSec'] as num?)?.toInt() ?? 120).clamp(15, 1800);
@@ -749,7 +833,6 @@ List<Segment> _expandAiSegmentBlock(
     return out;
   }
 
-  // 4) Bieg progresywny krokowy (progression / build)
   if (type == 'progression' || type == 'build') {
     final steps = ((rs['steps'] as num?)?.toInt() ?? 4).clamp(2, 12);
     final stepSec = ((rs['stepSec'] as num?)?.toInt() ?? 180).clamp(15, 1800);
@@ -773,7 +856,6 @@ List<Segment> _expandAiSegmentBlock(
     ];
   }
 
-  // 5) Fale sinusoidalne (wave / waves)
   if (type == 'wave' || type == 'waves') {
     final reps = ((rs['reps'] as num?)?.toInt() ?? 3).clamp(1, 10);
     final cycleSec = ((rs['cycleSec'] as num?)?.toInt() ?? 240).clamp(60, 1800);
@@ -804,7 +886,6 @@ List<Segment> _expandAiSegmentBlock(
     return out;
   }
 
-  // 6) Klasyczny etap płaski lub skos (flat / ramp)
   final dur = ((rs['durationSec'] as num?)?.toInt() ?? 0).clamp(15, 7200);
   final spd = spdClamp(rs['speed'] as num?, 5.0);
   final rawEnd = (rs['endSpeed'] as num?);

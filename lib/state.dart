@@ -1,4 +1,4 @@
-// Stan aplikacji: ustawienia (z sekretami w kopii .json), programy, historia, chmura, urządzenia, ranking i trening.
+// Stan aplikacji: ustawienia, programy, historia, chmura, urządzenia, ranking i trening (z poleceniami AI i czystą pauzą).
 import 'dart:async';
 import 'dart:convert';
 import 'dart:isolate';
@@ -813,8 +813,6 @@ class WorkoutController extends ChangeNotifier {
   bool pausedByDisconnect = false;
   bool pausedByHardware = false;
   bool pausedBySafetyKey = false;
-  DateTime? _pausedAt;
-  bool _sawBeltStoppedSincePause = false;
   int _zeroSpeedSec = 0;
 
   // Nadzór AI na żywo
@@ -827,6 +825,7 @@ class WorkoutController extends ChangeNotifier {
   int _nextAiCheckAt = 0;
   bool _aiCheckInFlight = false;
   String? _userManualNote;
+  String? _userAiRequest;
   String? _cachedAiContext;
   int _lastSafetyHrTriggerAt = -99;
   int? _hrSamplePrev;
@@ -983,8 +982,6 @@ class WorkoutController extends ChangeNotifier {
     pausedByDisconnect = false;
     pausedByHardware = false;
     pausedBySafetyKey = false;
-    _pausedAt = null;
-    _sawBeltStoppedSincePause = false;
     _zeroSpeedSec = 0;
 
     aiCoachMessage = '';
@@ -996,6 +993,7 @@ class WorkoutController extends ChangeNotifier {
     _nextAiCheckAt = 0;
     _aiCheckInFlight = false;
     _userManualNote = null;
+    _userAiRequest = null;
     _cachedAiContext = null;
     _lastSafetyHrTriggerAt = -99;
     _hrSamplePrev = null;
@@ -1076,26 +1074,6 @@ class WorkoutController extends ChangeNotifier {
       return;
     }
 
-    if (state == RunState.paused && !pausedByDisconnect) {
-      final spd = d.speedKmh;
-      if (spd != null && spd < 0.25) _sawBeltStoppedSincePause = true;
-
-      final pausedMs = _pausedAt == null
-          ? 9999
-          : now.difference(_pausedAt!).inMilliseconds;
-      final beltStarted =
-          _sawBeltStoppedSincePause &&
-          pausedMs >= 1500 &&
-          spd != null &&
-          spd >= 0.4 &&
-          d.safetyStop != true &&
-          d.hardwarePaused != true;
-
-      if (beltStarted) {
-        _resumeFromHardware(spd);
-      }
-    }
-
     if (state == RunState.running && sinceData > _gapThreshold) {
       final e = d.elapsedS;
       final last = _lastDeviceElapsed;
@@ -1144,8 +1122,6 @@ class WorkoutController extends ChangeNotifier {
     pausedByDisconnect = false;
     pausedByHardware = true;
     pausedBySafetyKey = safety;
-    _pausedAt = DateTime.now();
-    _sawBeltStoppedSincePause = speed < 0.25 || safety;
     _zeroSpeedSec = 0;
     _lastDeviceDist = null;
     _lastDeviceSteps = null;
@@ -1154,38 +1130,6 @@ class WorkoutController extends ChangeNotifier {
     WorkoutBackground.update(
       title,
       '${safety ? tx('Klucz bezpieczeństwa', 'Safety stop') : tx('Zatrzymano na bieżni', 'Paused on treadmill')} · ${fmtDuration(elapsed)}',
-    );
-    notifyListeners();
-  }
-
-  void _resumeFromHardware(double? currentBeltSpeed) {
-    final t = dev.treadmill;
-    if (t == null || state != RunState.paused || pausedByDisconnect) return;
-    pausedByDisconnect = false;
-    pausedByHardware = false;
-    pausedBySafetyKey = false;
-    _pausedAt = null;
-    _sawBeltStoppedSincePause = false;
-    _zeroSpeedSec = 0;
-    _pendingGap = 0;
-    _lastDataAt = DateTime.now();
-    _lastDeviceElapsed = null;
-    _resumeClock();
-    state = RunState.running;
-    _waitingResumeRamp = true;
-    _resumeWaitUntil = DateTime.now().add(const Duration(milliseconds: 2500));
-    final (minS, maxS) = _speedBounds(t);
-    _commandedSpeed = (currentBeltSpeed != null && currentBeltSpeed >= 0.4)
-        ? currentBeltSpeed.clamp(minS, maxS)
-        : minS;
-    _lastSentSpeed = -1;
-    if (targetSpeed < minS) {
-      targetSpeed = _commandedSpeed;
-    }
-    HapticFeedback.selectionClick();
-    WorkoutBackground.update(
-      title,
-      '${fmtDuration(elapsed)} · ${(distanceM / 1000).toStringAsFixed(2)} km',
     );
     notifyListeners();
   }
@@ -1202,7 +1146,6 @@ class WorkoutController extends ChangeNotifier {
       pausedByDisconnect = true;
       pausedByHardware = false;
       pausedBySafetyKey = false;
-      _pausedAt = DateTime.now();
       _autosave();
       HapticFeedback.heavyImpact();
       notifyListeners();
@@ -1225,7 +1168,6 @@ class WorkoutController extends ChangeNotifier {
         ? 0.0
         : now.difference(_lastDataAt!).inMilliseconds / 1000;
 
-    // Gdy bieżnia po wyjęciu klucza (-----) całkowicie przestaje wysyłać dane BLE przy aktywnym zegarze
     if (!_waitingResumeRamp &&
         elapsed >= 6 &&
         targetSpeed >= 1.0 &&
@@ -1402,6 +1344,15 @@ class WorkoutController extends ChangeNotifier {
     return _runAiSupervisionCheck(_runSeq);
   }
 
+  Future<void> sendAiCoachMessage(String text) async {
+    if (!isAiSupervised || text.trim().isEmpty) return;
+    _userAiRequest = text.trim();
+    aiCoachLog.add('${fmtDuration(elapsed)} · Ty: $_userAiRequest');
+    if (aiCoachLog.length > 15) aiCoachLog.removeAt(0);
+    notifyListeners();
+    await _runAiSupervisionCheck(_runSeq);
+  }
+
   void toggleAiCoachAuto() {
     aiCoachAuto = !aiCoachAuto;
     notifyListeners();
@@ -1427,6 +1378,8 @@ class WorkoutController extends ChangeNotifier {
     final targetSec = (goal.value * 60).round();
     final curHr = hr;
     final ceilHr = goal.value2?.round();
+    final req = _userAiRequest;
+    _userAiRequest = null;
 
     AiSupervisionDecision decision;
     var usedOffline = false;
@@ -1463,7 +1416,8 @@ class WorkoutController extends ChangeNotifier {
           hrTrendBpmPerMin: _hrTrendBpmPerMin,
           maxHr: settings.maxHr,
           targetHrCeiling: ceilHr,
-          userManualNote: _userManualNote,
+          userRequest: req,
+          coachPreference: _userManualNote,
           lastDecisionSummary:
               '$aiCoachMode@${targetSpeed.toStringAsFixed(1)}',
           compactHistoryContext: _cachedAiContext!,
@@ -1485,6 +1439,7 @@ class WorkoutController extends ChangeNotifier {
           maxHr: settings.maxHr,
           targetHrCeiling: ceilHr,
           isApiOffline: true,
+          userRequest: req,
         );
       }
     } else {
@@ -1502,6 +1457,7 @@ class WorkoutController extends ChangeNotifier {
         maxHr: settings.maxHr,
         targetHrCeiling: ceilHr,
         isApiOffline: false,
+        userRequest: req,
       );
     }
 
@@ -1517,7 +1473,7 @@ class WorkoutController extends ChangeNotifier {
     aiCoachLog.add('${fmtDuration(elapsed)} · ${decision.message}');
     if (aiCoachLog.length > 15) aiCoachLog.removeAt(0);
 
-    if (aiCoachAuto && elapsed >= _manualSpeedHoldUntil) {
+    if (aiCoachAuto && (elapsed >= _manualSpeedHoldUntil || req != null)) {
       await setSpeed(decision.targetSpeed, fromAutoCtrl: true);
       if (decision.targetIncline != null) {
         await setIncline(decision.targetIncline!);
@@ -1666,6 +1622,8 @@ class WorkoutController extends ChangeNotifier {
 
   Future<void> nudgeIncline(int dir) => setIncline(targetIncline + dir * 1.0);
 
+  /// Zgodnie z życzeniem: Pauza w aplikacji natychmiast zatrzymuje bieżnię (STOP) bez resetu czasu/dystansu,
+  /// a Wznów uruchamia bieżnię ponownie (Start) od obecnego stanu treningu.
   Future<bool> togglePause() async {
     if (state == RunState.running) {
       _waitingResumeRamp = false;
@@ -1675,13 +1633,10 @@ class WorkoutController extends ChangeNotifier {
       pausedByDisconnect = false;
       pausedByHardware = false;
       pausedBySafetyKey = false;
-      _pausedAt = DateTime.now();
-      _sawBeltStoppedSincePause = speed < 0.25;
-      _zeroSpeedSec = 0;
       _lastDeviceDist = null;
       _lastDeviceSteps = null;
       _autosave();
-      await dev.treadmill?.pause();
+      await dev.treadmill?.stop();
       WorkoutBackground.update(
         title,
         '${tx('Wstrzymano', 'Paused')} · ${fmtDuration(elapsed)}',
@@ -1695,16 +1650,13 @@ class WorkoutController extends ChangeNotifier {
       pausedByDisconnect = false;
       pausedByHardware = false;
       pausedBySafetyKey = false;
-      _pausedAt = null;
-      _sawBeltStoppedSincePause = false;
-      _zeroSpeedSec = 0;
       _pendingGap = 0;
       _lastDataAt = DateTime.now();
       _lastDeviceElapsed = null;
       _resumeClock();
       state = RunState.running;
       _waitingResumeRamp = true;
-      _resumeWaitUntil = DateTime.now().add(const Duration(milliseconds: 7000));
+      _resumeWaitUntil = DateTime.now().add(const Duration(milliseconds: 6000));
       _commandedSpeed = t.minSpeed;
       _lastSentSpeed = -1;
       await t.start();
@@ -1763,7 +1715,6 @@ class WorkoutController extends ChangeNotifier {
     _dataSub = null;
     dev.keepAlive = false;
 
-    // Natychmiastowe odcięcie rampy prędkości i priorytetowy STOP bieżni
     final t = dev.treadmill;
     final wasAi = isAiSupervised;
     final snap = elapsed >= 20 ? _snapshot(copyLists: true) : null;
@@ -1778,8 +1729,6 @@ class WorkoutController extends ChangeNotifier {
     pausedByDisconnect = false;
     pausedByHardware = false;
     pausedBySafetyKey = false;
-    _pausedAt = null;
-    _sawBeltStoppedSincePause = false;
     _zeroSpeedSec = 0;
     _aiCheckInFlight = false;
     aiCoachBusy = false;
