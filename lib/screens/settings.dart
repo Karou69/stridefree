@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../ai_generator.dart';
+import '../devices.dart';
 import '../l10n.dart';
 import '../ranking.dart';
 import '../state.dart';
@@ -81,80 +82,85 @@ class SettingsScreen extends StatelessWidget {
               style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
             ),
           ]),
-          _Section(tx('Ranking, liga i wyścig na żywo', 'Ranking & Live Race'), [
-            SwitchListTile(
-              contentPadding: EdgeInsets.zero,
-              title: Text(
-                tx(
-                  'Włącz rankingi i wyścigi na żywo',
-                  'Enable rankings & live races',
-                ),
-              ),
-              subtitle: Text(
-                s.rankingEnabled
-                    ? tx(
-                        'Aktywne w całej aplikacji (Bieg, Trening, Historia)',
-                        'Active across the app (Home, Workout, History)',
-                      )
-                    : tx(
-                        'Wyłączone — zakładki i paski rankingu są ukryte',
-                        'Disabled — ranking tabs and bars are hidden',
-                      ),
-              ),
-              value: s.rankingEnabled,
-              onChanged: (v) => s.setRanking(enabled: v),
-            ),
-            if (s.rankingEnabled) ...[
-              const SizedBox(height: 4),
-              _SyncedTextField(
-                value: s.runnerName,
-                labelText: tx('Twoja nazwa w rankingu', 'Runner nickname'),
-                hintText: tx('Ty', 'You'),
-                onChanged: (v) => s.setRanking(name: v.trim()),
-              ),
-              const SizedBox(height: 4),
+          _Section(
+            tx('Ranking, liga i wyścig na żywo', 'Ranking & Live Race'),
+            [
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
                 title: Text(
                   tx(
-                    'Dodaj moje duchy (rekord PR, ostatni bieg)',
-                    'Include my ghosts (PR, last run)',
+                    'Włącz rankingi i wyścigi na żywo',
+                    'Enable rankings & live races',
                   ),
                 ),
-                value: s.rankingIncludeGhosts,
-                onChanged: (v) => s.setRanking(includeGhosts: v),
-              ),
-              _Row(
-                tx('Liczba biegaczy', 'Pack size'),
-                SegmentedButton<int>(
-                  showSelectedIcon: false,
-                  segments: const [
-                    ButtonSegment(value: 10, label: Text('10')),
-                    ButtonSegment(value: 20, label: Text('20')),
-                    ButtonSegment(value: 40, label: Text('40')),
-                  ],
-                  selected: {
-                    [10, 20, 40].contains(s.racePackSize) ? s.racePackSize : 20,
-                  },
-                  onSelectionChanged: (v) => s.setRanking(packSize: v.first),
+                subtitle: Text(
+                  s.rankingEnabled
+                      ? tx(
+                          'Aktywne w całej aplikacji (Bieg, Trening, Historia)',
+                          'Active across the app (Home, Workout, History)',
+                        )
+                      : tx(
+                          'Wyłączone — zakładki i paski rankingu są ukryte',
+                          'Disabled — ranking tabs and bars are hidden',
+                        ),
                 ),
+                value: s.rankingEnabled,
+                onChanged: (v) => s.setRanking(enabled: v),
               ),
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 6,
-                runSpacing: 6,
-                children: [
-                  for (final d in RaceDifficulty.values)
-                    ChoiceChip(
-                      visualDensity: VisualDensity.compact,
-                      label: Text(raceDifficultyLabel(d)),
-                      selected: s.raceDifficulty == d,
-                      onSelected: (_) => s.setRanking(difficulty: d),
+              if (s.rankingEnabled) ...[
+                const SizedBox(height: 4),
+                _SyncedTextField(
+                  value: s.runnerName,
+                  labelText: tx('Twoja nazwa w rankingu', 'Runner nickname'),
+                  hintText: tx('Ty', 'You'),
+                  onChanged: (v) => s.setRanking(name: v.trim()),
+                ),
+                const SizedBox(height: 4),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(
+                    tx(
+                      'Dodaj moje duchy (rekord PR, ostatni bieg)',
+                      'Include my ghosts (PR, last run)',
                     ),
-                ],
-              ),
+                  ),
+                  value: s.rankingIncludeGhosts,
+                  onChanged: (v) => s.setRanking(includeGhosts: v),
+                ),
+                _Row(
+                  tx('Liczba biegaczy', 'Pack size'),
+                  SegmentedButton<int>(
+                    showSelectedIcon: false,
+                    segments: const [
+                      ButtonSegment(value: 10, label: Text('10')),
+                      ButtonSegment(value: 20, label: Text('20')),
+                      ButtonSegment(value: 40, label: Text('40')),
+                    ],
+                    selected: {
+                      [10, 20, 40].contains(s.racePackSize)
+                          ? s.racePackSize
+                          : 20,
+                    },
+                    onSelectionChanged: (v) => s.setRanking(packSize: v.first),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final d in RaceDifficulty.values)
+                      ChoiceChip(
+                        visualDensity: VisualDensity.compact,
+                        label: Text(raceDifficultyLabel(d)),
+                        selected: s.raceDifficulty == d,
+                        onSelected: (_) => s.setRanking(difficulty: d),
+                      ),
+                  ],
+                ),
+              ],
             ],
-          ]),
+          ),
           _Section(tx('Cele', 'Goals'), [
             _Row(
               tx('Cel tygodniowy', 'Weekly goal'),
@@ -204,9 +210,7 @@ class SettingsScreen extends StatelessWidget {
             ),
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
-              title: Text(
-                tx('Płynne przyspieszanie', 'Smooth speed ramping'),
-              ),
+              title: Text(tx('Płynne przyspieszanie', 'Smooth speed ramping')),
               subtitle: Text(
                 tx(
                   'Stopniowo zwiększa i zmniejsza prędkość zamiast nagłych skoków',
@@ -228,7 +232,10 @@ class SettingsScreen extends StatelessWidget {
                       children: [
                         Expanded(
                           child: Text(
-                            tx('Kalibracja pasa bieżni', 'Treadmill belt calibration'),
+                            tx(
+                              'Kalibracja pasa bieżni',
+                              'Treadmill belt calibration',
+                            ),
                           ),
                         ),
                         Text(
@@ -240,6 +247,14 @@ class SettingsScreen extends StatelessWidget {
                           ),
                         ),
                       ],
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      tx(
+                        'Korekta dotyczy odczytu prędkości i dystansu; prędkość docelowa jest przeliczana odwrotnie przy wysyłaniu do bieżni.',
+                        'Corrects reported speed and distance; target speed is inversely scaled when sent to the treadmill.',
+                      ),
+                      style: Theme.of(context).textTheme.bodySmall,
                     ),
                     Slider(
                       min: 0.80,
@@ -257,8 +272,12 @@ class SettingsScreen extends StatelessWidget {
                         ),
                         const SizedBox(width: 8),
                         FilledButton.tonal(
-                          onPressed: () => s.setSpeedCalibration(0.9375),
-                          child: const Text('0.9375x'),
+                          onPressed: () => s.setSpeedCalibration(
+                            defaultTreadmillSpeedCalibration,
+                          ),
+                          child: Text(
+                            '${defaultTreadmillSpeedCalibration.toStringAsFixed(4)}x (+6%)',
+                          ),
                         ),
                       ],
                     ),
@@ -608,7 +627,9 @@ class _GitHubSyncSectionState extends State<_GitHubSyncSection> {
       ),
       SwitchListTile(
         contentPadding: EdgeInsets.zero,
-        title: Text(tx('Auto-synchronizacja po treningu', 'Auto-sync after run')),
+        title: Text(
+          tx('Auto-synchronizacja po treningu', 'Auto-sync after run'),
+        ),
         value: s.ghAutoSync,
         onChanged: (v) => s.setGitHub(autoSync: v),
       ),

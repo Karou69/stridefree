@@ -330,9 +330,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   d == current
                       ? Icons.radio_button_checked
                       : Icons.radio_button_unchecked,
-                  color: d == current
-                      ? Theme.of(c).colorScheme.primary
-                      : null,
+                  color: d == current ? Theme.of(c).colorScheme.primary : null,
                 ),
                 title: Text(raceDifficultyLabel(d)),
                 onTap: () => Navigator.pop(c, d),
@@ -394,7 +392,10 @@ class _AiCoachSetupCard extends StatelessWidget {
                 const SizedBox(width: 6),
                 Expanded(
                   child: Text(
-                    tx('Nadzór trenera AI na żywo', 'Live AI Coach Supervision'),
+                    tx(
+                      'Nadzór trenera AI na żywo',
+                      'Live AI Coach Supervision',
+                    ),
                     style: const TextStyle(fontWeight: FontWeight.w700),
                   ),
                 ),
@@ -714,8 +715,12 @@ class _DeviceCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final dev = context.watch<DeviceManager>();
     final showHr = context.select<SettingsStore, bool>((s) => s.showHeartRate);
+    final speedCalibration = context.select<SettingsStore, double>(
+      (s) => s.speedCalibration,
+    );
     final cs = Theme.of(context).colorScheme;
     final t = dev.treadmill;
+    final currentSpeed = (dev.last.speedKmh ?? 0) * speedCalibration;
     return Card(
       child: Column(
         children: [
@@ -730,7 +735,8 @@ class _DeviceCard extends StatelessWidget {
               ),
             ),
             title: Text(
-              t?.name ?? tx('Nie połączono z bieżnią', 'No treadmill connected'),
+              t?.name ??
+                  tx('Nie połączono z bieżnią', 'No treadmill connected'),
             ),
             subtitle: Text(
               t == null
@@ -739,10 +745,10 @@ class _DeviceCard extends StatelessWidget {
                       'Treadmills with FTMS or FitShow modules are supported',
                     )
                   : tx(
-                      '${(dev.last.speedKmh ?? 0).toStringAsFixed(1)} km/h · '
+                      '${currentSpeed.toStringAsFixed(1)} km/h · '
                           'maks. ${t.maxSpeed.toStringAsFixed(0)} km/h'
                           '${t.supportsIncline ? ' · nachylenie ${t.maxIncline.toStringAsFixed(0)}%' : ''}',
-                      '${(dev.last.speedKmh ?? 0).toStringAsFixed(1)} km/h · '
+                      '${currentSpeed.toStringAsFixed(1)} km/h · '
                           'max ${t.maxSpeed.toStringAsFixed(0)} km/h'
                           '${t.supportsIncline ? ' · incline ${t.maxIncline.toStringAsFixed(0)}%' : ''}',
                     ),

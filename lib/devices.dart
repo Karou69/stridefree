@@ -22,6 +22,87 @@ final hrMeasurementChar = Guid('2A37');
 final batteryService = Guid('180F');
 final batteryLevelChar = Guid('2A19');
 
+class HardwareResumeDetector {
+  double? _previousSpeedKmh;
+  int _risingSamples = 0;
+
+  void reset({double? baselineSpeedKmh}) {
+    _previousSpeedKmh = baselineSpeedKmh;
+    _risingSamples = 0;
+  }
+
+  bool add(TreadmillData data) {
+    if (data.safetyStop == true) {
+      reset(baselineSpeedKmh: data.speedKmh);
+      return false;
+    }
+    if (data.hardwarePaused == false) {
+      reset();
+      return true;
+    }
+
+    final currentSpeed = data.speedKmh;
+    if (currentSpeed == null) return false;
+
+    final previousSpeed = _previousSpeedKmh;
+    if (currentSpeed < 0.3) {
+      _risingSamples = 0;
+    } else if (previousSpeed == null || currentSpeed < previousSpeed - 0.05) {
+      _risingSamples = 0;
+    } else if (currentSpeed > previousSpeed + 0.05) {
+      _risingSamples++;
+    }
+    _previousSpeedKmh = currentSpeed;
+    return currentSpeed >= 0.8 && _risingSamples >= 2;
+  }
+}
+
+class TreadmillAppStatusEchoGuard {
+  final Map<int, DateTime> _expected = {};
+
+  void expect(
+    Iterable<int> statusOpcodes, {
+    Duration lifetime = const Duration(seconds: 3),
+  }) {
+    _expected.clear();
+    final expiresAt = DateTime.now().add(lifetime);
+    for (final opcode in statusOpcodes) {
+      _expected[opcode] = expiresAt;
+    }
+  }
+
+  void clear() => _expected.clear();
+
+  bool consume(int opcode) {
+    final expiresAt = _expected.remove(opcode);
+    return expiresAt != null && DateTime.now().isBefore(expiresAt);
+  }
+}
+
+@visibleForTesting
+TreadmillData? parseFtmsMachineStatus(int opcode) => switch (opcode) {
+  0x01 || 0x02 => const TreadmillData(hardwarePaused: true, safetyStop: false),
+  0x03 => const TreadmillData(hardwarePaused: true, safetyStop: true),
+  0x04 => const TreadmillData(hardwarePaused: false, safetyStop: false),
+  _ => null,
+};
+
+const double defaultTreadmillSpeedCorrectionFactor = 1.06;
+const double defaultTreadmillSpeedCalibration =
+    1 / defaultTreadmillSpeedCorrectionFactor;
+
+double calibratedTreadmillCommandSpeed(
+  double targetSpeedKmh, {
+  required double speedCalibration,
+  required double minSpeed,
+  required double maxSpeed,
+}) {
+  final commandSpeed = targetSpeedKmh / speedCalibration;
+  return double.parse(
+    commandSpeed.clamp(minSpeed, maxSpeed).toStringAsFixed(1),
+  );
+}
+
 class HeartRateSample {
   final int bpm;
   final bool contactDetected;
@@ -49,6 +130,10 @@ abstract class Treadmill {
   Future<void> start();
   Future<void> pause();
   Future<void> stop();
+  Future<void> startFromApp() => start();
+  Future<void> pauseFromApp() => stop();
+  Future<void> stopFromApp() => stop();
+  Future<void> resumeFromApp() => start();
   Future<void> setSpeed(double kmh);
   Future<void> setIncline(double pct);
   Future<void> disconnect();
@@ -162,11 +247,7 @@ HeartRateSample parseHeartRateSample(List<int> b) {
     }
   }
 
-  return HeartRateSample(
-    bpm: bpm,
-    contactDetected: contactDetected,
-    rrMs: rr,
-  );
+  return HeartRateSample(bpm: bpm, contactDetected: contactDetected, rrMs: rr);
 }
 
 @visibleForTesting
@@ -225,17 +306,23 @@ class FtmsTreadmill extends Treadmill {
   final _data = StreamController<TreadmillData>.broadcast();
   final _conn = StreamController<bool>.broadcast();
   final List<StreamSubscription> _subs = [];
+  final Map<int, Completer<int>> _controlResponseWaiters = {};
+  final TreadmillAppStatusEchoGuard _appStatusEchoGuard =
+      TreadmillAppStatusEchoGuard();
   TreadmillData _merged = const TreadmillData();
   Future<void> _writeLock = Future.value();
-  List<int>? _lastCommand;
-  bool _retryingControl = false;
   bool _paused = false;
   bool _wasPaused = false;
   bool _startedOnce = false;
   bool _recoveringStart = false;
+  bool _startCommandSent = false;
+  bool _waitingForHardwareStart = false;
   bool _stopping = false;
   bool _disposed = false;
+  final HardwareResumeDetector _resumeDetector = HardwareResumeDetector();
+  double? _lastAwaitingHardwareSpeed;
   Timer? _stopRetryTimer;
+  Timer? _startGuardTimer;
   int _startSeq = 0;
 
   FtmsTreadmill._(this.device);
@@ -279,13 +366,47 @@ class FtmsTreadmill extends Treadmill {
           if (_data.isClosed) return;
           var parsed = parseTreadmillData(v);
           final spd = parsed.speedKmh;
+          if (_waitingForHardwareStart &&
+              !_recoveringStart &&
+              !_startCommandSent &&
+              spd != null &&
+              _lastAwaitingHardwareSpeed != null &&
+              spd > _lastAwaitingHardwareSpeed! + 0.05) {
+            _stopRetryTimer?.cancel();
+            _stopRetryTimer = null;
+          }
+          if (_waitingForHardwareStart &&
+              !_recoveringStart &&
+              !_startCommandSent &&
+              _resumeDetector.add(
+                TreadmillData(speedKmh: spd, safetyStop: _merged.safetyStop),
+              )) {
+            _paused = false;
+            _wasPaused = false;
+            _stopping = false;
+            _waitingForHardwareStart = false;
+            _lastAwaitingHardwareSpeed = null;
+            _stopRetryTimer?.cancel();
+            _stopRetryTimer = null;
+            _markStarted();
+          }
+          if (_waitingForHardwareStart && spd != null) {
+            _lastAwaitingHardwareSpeed = spd;
+          }
           if (spd != null && spd >= 0.4 && !_paused && !_stopping) {
             _wasPaused = false;
-            _recoveringStart = false;
+            if (_startCommandSent) _markStarted();
             if (_merged.hardwarePaused == true || _merged.safetyStop == true) {
-              parsed = parsed.copyWith(hardwarePaused: false, safetyStop: false);
+              parsed = parsed.copyWith(
+                hardwarePaused: false,
+                safetyStop: false,
+              );
             }
-          } else if (_startedOnce && spd != null && spd < 0.2) {
+          } else if (_startedOnce &&
+              !_recoveringStart &&
+              !_stopping &&
+              spd != null &&
+              spd < 0.2) {
             _wasPaused = true;
           }
           _merged = _merged.merge(parsed);
@@ -334,123 +455,149 @@ class FtmsTreadmill extends Treadmill {
       try {
         await _cp!.setNotifyValue(true);
       } catch (_) {}
-      await _write([0x00]);
     }
   }
 
   void _onMachineStatus(List<int> v) {
     if (_disposed || v.isEmpty || _data.isClosed) return;
     final op = v[0];
-    bool? hwPaused;
-    bool? safety;
+    final isAppEcho = _appStatusEchoGuard.consume(op);
+    final statusData = parseFtmsMachineStatus(op);
+    if (statusData == null) return;
+
     if (op == 0x01 || op == 0x02) {
-      _paused = true;
-      _wasPaused = true;
-      hwPaused = true;
-      safety = false;
+      if (_stopping || _recoveringStart || isAppEcho) {
+        _merged = _merged.merge(statusData);
+        return;
+      }
+      if (_startedOnce) {
+        _paused = true;
+        _wasPaused = true;
+        _awaitHardwareStart(_merged.speedKmh);
+      }
     } else if (op == 0x03) {
+      _startGuardTimer?.cancel();
+      _startGuardTimer = null;
+      _startCommandSent = false;
+      _recoveringStart = false;
       _paused = true;
       _wasPaused = true;
-      hwPaused = true;
-      safety = true;
+      _awaitHardwareStart(_merged.speedKmh);
     } else if (op == 0x04) {
       _paused = false;
       _wasPaused = false;
-      _recoveringStart = false;
-      hwPaused = false;
-      safety = false;
+      _stopping = false;
+      _waitingForHardwareStart = false;
+      _lastAwaitingHardwareSpeed = null;
+      _stopRetryTimer?.cancel();
+      _stopRetryTimer = null;
+      _markStarted();
+      _resumeDetector.reset();
     }
-    if (hwPaused != null) {
-      _merged = _merged.merge(
-        TreadmillData(hardwarePaused: hwPaused, safetyStop: safety),
-      );
-      _data.add(_merged);
-    }
+    _merged = _merged.merge(statusData);
+    if (!isAppEcho) _data.add(_merged);
   }
 
-  Future<void> _resetAndStart([int? expectedSeq]) async {
+  void _awaitHardwareStart(double? baselineSpeedKmh) {
+    _waitingForHardwareStart = true;
+    _lastAwaitingHardwareSpeed = baselineSpeedKmh;
+    _resumeDetector.reset(baselineSpeedKmh: baselineSpeedKmh);
+  }
+
+  Future<void> _startSequence(int seq, {required bool resetFirst}) async {
     if (_disposed || _recoveringStart || _paused || _stopping) return;
-    final seq = expectedSeq ?? _startSeq;
     _recoveringStart = true;
-    await _write([0x08, 0x01]);
-    await Future.delayed(const Duration(milliseconds: 1100));
-    if (_disposed || _paused || _stopping || seq != _startSeq) {
-      _recoveringStart = false;
-      return;
+    _startCommandSent = false;
+    _startGuardTimer?.cancel();
+    if (resetFirst) {
+      await _write([0x08, 0x01]);
+      await Future.delayed(const Duration(milliseconds: 1100));
     }
-    await _write([0x00]);
-    await Future.delayed(const Duration(milliseconds: 150));
-    if (_disposed || _paused || _stopping || seq != _startSeq) {
+    if (_cancelStartIfInvalid(seq)) return;
+    final controlResult = await _writeAndWaitForResponse([
+      0x00,
+    ], timeout: const Duration(milliseconds: 800));
+    if (_cancelStartIfInvalid(seq)) return;
+    if (controlResult != null && controlResult != 0x01) {
+      debugPrint(
+        'FTMS request control rejected: 0x${controlResult.toRadixString(16)}',
+      );
       _recoveringStart = false;
-      return;
+      _wasPaused = resetFirst;
+      throw StateError(
+        'FTMS request control rejected: 0x${controlResult.toRadixString(16)}',
+      );
     }
+    if (controlResult == null) {
+      await Future.delayed(const Duration(milliseconds: 150));
+    }
+    if (_cancelStartIfInvalid(seq)) return;
     await _write([0x07]);
+    if (_cancelStartIfInvalid(seq)) return;
+    _startedOnce = true;
+    _startCommandSent = true;
+    _startGuardTimer = Timer(const Duration(seconds: 8), () {
+      if (!_disposed && seq == _startSeq) {
+        _recoveringStart = false;
+        _startGuardTimer = null;
+      }
+    });
+  }
+
+  bool _cancelStartIfInvalid(int seq) {
+    if (_disposed || _stopping || seq != _startSeq) {
+      _recoveringStart = false;
+      return true;
+    }
+    if (_paused) {
+      _recoveringStart = false;
+      _wasPaused = true;
+      throw StateError('FTMS treadmill paused during app start');
+    }
+    return false;
+  }
+
+  void _markStarted() {
     _recoveringStart = false;
+    _startCommandSent = false;
+    _startGuardTimer?.cancel();
+    _startGuardTimer = null;
   }
 
   void _onControlResponse(List<int> v) {
     if (_disposed || v.length < 3 || v[0] != 0x80) return;
     final op = v[1];
     final res = v[2];
-    if (res == 0x01) {
-      _retryingControl = false;
-      return;
-    }
+    final waiter = _controlResponseWaiters.remove(op);
+    if (waiter != null && !waiter.isCompleted) waiter.complete(res);
+    if (res == 0x01) return;
     debugPrint(
       'FTMS CP response op=0x${op.toRadixString(16)} res=0x${res.toRadixString(16)}',
     );
-    if (op == 0x08 &&
-        _paused &&
-        _lastCommand?.length == 2 &&
-        _lastCommand![1] == 0x02) {
-      unawaited(_write([0x08, 0x01]));
-      return;
-    }
-    if (op == 0x07 && !_paused && !_stopping && res != 0x05 && !_recoveringStart) {
-      unawaited(_resetAndStart());
-      return;
-    }
-    if (res == 0x05 && op != 0x00 && !_retryingControl) {
-      _retryingControl = true;
-      final retryCmd = _lastCommand;
-      unawaited(
-        _writeSequence([
-          [0x00],
-          ?retryCmd,
-        ]).whenComplete(() => _retryingControl = false),
-      );
-    }
   }
 
-  Future<void> _writeSequence(List<List<int>> commands) {
-    final cp = _cp;
-    if (cp == null || _disposed || commands.isEmpty) return Future.value();
-    _writeLock = _writeLock.then((_) async {
-      for (final bytes in commands) {
-        if (_disposed) return;
-        if (_stopping &&
-            bytes.isNotEmpty &&
-            (bytes[0] == 0x02 || bytes[0] == 0x03)) {
-          continue;
-        }
-        try {
-          await cp
-              .write(bytes, withoutResponse: _cpWithoutResponse)
-              .timeout(const Duration(seconds: 4));
-        } catch (e) {
-          debugPrint('FTMS write error: $e');
-        }
+  Future<int?> _writeAndWaitForResponse(
+    List<int> command, {
+    required Duration timeout,
+  }) async {
+    final op = command.first;
+    final waiter = Completer<int>();
+    _controlResponseWaiters[op] = waiter;
+    try {
+      await _write(command);
+      return await waiter.future.timeout(timeout);
+    } on TimeoutException {
+      return null;
+    } finally {
+      if (identical(_controlResponseWaiters[op], waiter)) {
+        _controlResponseWaiters.remove(op);
       }
-    });
-    return _writeLock;
+    }
   }
 
   Future<void> _write(List<int> bytes) {
     final cp = _cp;
     if (cp == null || _disposed) return Future.value();
-    if (bytes.isNotEmpty && bytes[0] != 0x00) {
-      _lastCommand = bytes;
-    }
     _writeLock = _writeLock.then((_) async {
       if (_disposed) return;
       // Override: podczas stopu pomijamy zaległe komendy zmiany prędkości/nachylenia
@@ -475,22 +622,49 @@ class FtmsTreadmill extends Treadmill {
     _stopRetryTimer?.cancel();
     _stopping = false;
     _paused = false;
+    _waitingForHardwareStart = false;
+    _lastAwaitingHardwareSpeed = null;
+    _resumeDetector.reset();
     final seq = ++_startSeq;
     final needReset = _wasPaused;
     _wasPaused = false;
     _merged = _merged.merge(
       const TreadmillData(hardwarePaused: false, safetyStop: false),
     );
-    if (needReset) {
-      await _resetAndStart(seq);
-      _startedOnce = true;
-      return;
+    await _startSequence(seq, resetFirst: needReset);
+  }
+
+  @override
+  Future<void> startFromApp() async {
+    _appStatusEchoGuard.expect(_wasPaused ? [0x01, 0x02, 0x04] : [0x04]);
+    try {
+      await start();
+    } catch (_) {
+      _appStatusEchoGuard.clear();
+      rethrow;
     }
-    _startedOnce = true;
-    await _write([0x00]);
-    await Future.delayed(const Duration(milliseconds: 120));
-    if (_disposed || _paused || _stopping || seq != _startSeq) return;
-    await _write([0x07]);
+  }
+
+  @override
+  Future<void> pauseFromApp() async {
+    await stopFromApp();
+  }
+
+  @override
+  Future<void> stopFromApp() async {
+    _appStatusEchoGuard.expect([0x01, 0x02]);
+    await stop();
+  }
+
+  @override
+  Future<void> resumeFromApp() async {
+    _appStatusEchoGuard.expect([0x01, 0x02, 0x04]);
+    try {
+      await start();
+    } catch (_) {
+      _appStatusEchoGuard.clear();
+      rethrow;
+    }
   }
 
   @override
@@ -500,7 +674,12 @@ class FtmsTreadmill extends Treadmill {
     _stopping = false;
     _paused = true;
     _wasPaused = true;
+    _awaitHardwareStart(_merged.speedKmh);
+    _startGuardTimer?.cancel();
+    _startGuardTimer = null;
+    _startCommandSent = false;
     _recoveringStart = false;
+    _resumeDetector.reset(baselineSpeedKmh: _merged.speedKmh);
     _merged = _merged.merge(const TreadmillData(hardwarePaused: true));
     return _write([0x08, 0x02]);
   }
@@ -511,9 +690,14 @@ class FtmsTreadmill extends Treadmill {
     _stopRetryTimer?.cancel();
     _stopping = true;
     _paused = false;
-    _wasPaused = false;
+    _wasPaused = true;
     _startedOnce = false;
+    _awaitHardwareStart(_merged.speedKmh);
+    _startGuardTimer?.cancel();
+    _startGuardTimer = null;
+    _startCommandSent = false;
     _recoveringStart = false;
+    _resumeDetector.reset();
     _merged = _merged.merge(const TreadmillData(hardwarePaused: true));
     await _write([0x00]);
     await _write([0x08, 0x01]);
@@ -546,10 +730,18 @@ class FtmsTreadmill extends Treadmill {
     _startSeq++;
     _stopRetryTimer?.cancel();
     _stopRetryTimer = null;
+    _startGuardTimer?.cancel();
+    _startGuardTimer = null;
     for (final s in _subs) {
       await s.cancel();
     }
     _subs.clear();
+    for (final waiter in _controlResponseWaiters.values) {
+      if (!waiter.isCompleted) {
+        waiter.complete(0xFF);
+      }
+    }
+    _controlResponseWaiters.clear();
     try {
       await device.disconnect();
     } catch (_) {}
@@ -709,7 +901,9 @@ class HeartRateMonitor {
       );
       await c.setNotifyValue(true);
 
-      final batSvc = services.where((s) => s.uuid == batteryService).firstOrNull;
+      final batSvc = services
+          .where((s) => s.uuid == batteryService)
+          .firstOrNull;
       final batChar = batSvc?.characteristics
           .where((c) => c.uuid == batteryLevelChar)
           .firstOrNull;

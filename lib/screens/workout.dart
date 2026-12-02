@@ -1,7 +1,11 @@
 // Ekran aktywnego treningu: odliczanie, metryki na żywo, ranking po prawej w poziomie, nadzór trenera AI z czatem i sterowanie.
+import 'dart:async';
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
+import 'package:record/record.dart';
 
 import '../ai_generator.dart';
 import '../l10n.dart';
@@ -31,8 +35,21 @@ Future<void> startWorkout(
     );
     return;
   }
-  await wc.begin(program: program, goal: goal);
+  final started = await wc.begin(program: program, goal: goal);
   if (!context.mounted) return;
+  if (!started) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          tx(
+            'Nie udało się uruchomić bieżni. Sprawdź połączenie i spróbuj ponownie.',
+            'Could not start the treadmill. Check the connection and try again.',
+          ),
+        ),
+      ),
+    );
+    return;
+  }
   await Navigator.of(context).push(
     MaterialPageRoute(
       fullscreenDialog: true,
@@ -201,9 +218,13 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
                       ],
                     )
                   else ...[
-                    if (activeDetail != null) rightSidePanel else liveStats,
+                    liveStats,
                     const SizedBox(height: 14),
-                    if (activeDetail == null) const _Controls(),
+                    const _Controls(),
+                    if (activeDetail != null) ...[
+                      const SizedBox(height: 12),
+                      rightSidePanel,
+                    ],
                   ],
                 ],
               );
@@ -283,16 +304,24 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
     onPressed: () async {
       final ok = await wc.togglePause();
       if (!ok && context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              tx(
+        final dev = context.read<DeviceManager>();
+        final message = !dev.connected
+            ? tx(
                 'Bieżnia nie jest połączona. Możesz wznowić po ponownym połączeniu.',
                 'Treadmill not connected. You can resume once it reconnects.',
-              ),
-            ),
-          ),
-        );
+              )
+            : wc.pausedBySafetyKey
+            ? tx(
+                'Klucz bezpieczeństwa zatrzymał bieżnię. Włóż klucz i naciśnij Start.',
+                'The safety key stopped the treadmill. Reinsert it and press Start.',
+              )
+            : tx(
+                'Nie udało się wykonać polecenia. Spróbuj ponownie.',
+                'The command could not be completed. Please try again.',
+              );
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(message)));
       }
     },
   );
@@ -500,40 +529,15 @@ class _AiCoachLiveBanner extends StatelessWidget {
   final bool compact;
   const _AiCoachLiveBanner({required this.wc, required this.compact});
 
-  Future<void> _promptAi(BuildContext context) async {
-    final ctrl = TextEditingController();
-    final String? req;
-    try {
-      req = await showDialog<String>(
-        context: context,
-        builder: (c) => AlertDialog(
-          title: Text(tx('Powiedz coś Trenerowi AI', 'Tell AI Coach')),
-          content: TextField(
-            controller: ctrl,
-            autofocus: true,
-            decoration: InputDecoration(
-              hintText: tx(
-                'np. zwolnij trochę, ciężko mi / zrób mocniejszy interwał',
-                'e.g. slow down a bit, hard effort / push harder',
-              ),
-              border: const OutlineInputBorder(),
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(c),
-              child: Text(tx('Anuluj', 'Cancel')),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(c, ctrl.text.trim()),
-              child: Text(tx('Wyślij', 'Send')),
-            ),
-          ],
-        ),
-      );
-    } finally {
-      ctrl.dispose();
-    }
+  Future<void> _promptAi(
+    BuildContext context, {
+    bool startVoiceRecording = false,
+  }) async {
+    final req = await showDialog<String>(
+      context: context,
+      builder: (_) =>
+          _AiCoachPromptDialog(startVoiceRecording: startVoiceRecording),
+    );
     if (req != null && req.isNotEmpty && context.mounted) {
       await context.read<WorkoutController>().sendAiCoachMessage(req);
     }
@@ -654,36 +658,292 @@ class _AiCoachLiveBanner extends StatelessWidget {
                     ),
                   ),
                 ),
-                const SizedBox(width: 6),
-                InkWell(
-                  onTap: wc.aiCoachBusy ? null : () => _promptAi(context),
-                  borderRadius: BorderRadius.circular(8),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 4,
-                    ),
-                    decoration: BoxDecoration(
-                      border: Border.all(
-                        color: cs.primary.withValues(alpha: 0.5),
-                      ),
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: Text(
-                      tx('Napisz do AI', 'Talk to AI'),
-                      style: TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w700,
-                        color: cs.primary,
-                      ),
-                    ),
-                  ),
-                ),
               ],
             ),
           ],
+          const SizedBox(height: 4),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.end,
+            children: [
+              TextButton.icon(
+                onPressed: wc.aiCoachBusy ? null : () => _promptAi(context),
+                icon: const Icon(Icons.edit_outlined, size: 17),
+                label: Text(tx('Napisz do AI', 'Talk to AI')),
+                style: TextButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                ),
+              ),
+              IconButton(
+                onPressed: wc.aiCoachBusy
+                    ? null
+                    : () => _promptAi(context, startVoiceRecording: true),
+                icon: const Icon(Icons.mic),
+                tooltip: tx('Powiedz do AI', 'Speak to AI'),
+                visualDensity: VisualDensity.compact,
+              ),
+            ],
+          ),
         ],
       ),
+    );
+  }
+}
+
+class _AiCoachPromptDialog extends StatefulWidget {
+  final bool startVoiceRecording;
+
+  const _AiCoachPromptDialog({required this.startVoiceRecording});
+
+  @override
+  State<_AiCoachPromptDialog> createState() => _AiCoachPromptDialogState();
+}
+
+class _AiCoachPromptDialogState extends State<_AiCoachPromptDialog> {
+  static const _maxRecordingDuration = Duration(seconds: 25);
+  static const _sampleRate = 16000;
+
+  final _controller = TextEditingController();
+  final _recorder = AudioRecorder();
+  BytesBuilder _pcm = BytesBuilder(copy: false);
+  StreamSubscription<Uint8List>? _audioSubscription;
+  Completer<void>? _streamClosed;
+  Timer? _recordingTimer;
+  bool _recording = false;
+  bool _transcribing = false;
+  String? _streamError;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.startVoiceRecording) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) unawaited(_startRecording());
+      });
+    }
+  }
+
+  Future<void> _startRecording() async {
+    if (_recording || _transcribing) return;
+    final settings = context.read<SettingsStore>();
+    if (settings.aiApiKey.trim().isEmpty) {
+      setState(() {
+        _error = tx(
+          'Dodaj klucz API w Profil → Generator AI, aby użyć transkrypcji AI.',
+          'Add an API key in Profile → AI Generator to use AI transcription.',
+        );
+      });
+      return;
+    }
+
+    setState(() => _error = null);
+    try {
+      if (!await _recorder.hasPermission()) {
+        throw StateError(
+          tx(
+            'Brak zgody na użycie mikrofonu.',
+            'Microphone permission was not granted.',
+          ),
+        );
+      }
+      if (!mounted) return;
+
+      _pcm = BytesBuilder(copy: false);
+      _streamError = null;
+      _streamClosed = Completer<void>();
+      final stream = await _recorder.startStream(
+        const RecordConfig(
+          encoder: AudioEncoder.pcm16bits,
+          sampleRate: _sampleRate,
+          numChannels: 1,
+          autoGain: true,
+          echoCancel: true,
+          noiseSuppress: true,
+        ),
+      );
+      _audioSubscription = stream.listen(
+        _pcm.add,
+        onError: (Object error, StackTrace stackTrace) {
+          _streamError = error.toString();
+          final closed = _streamClosed;
+          if (closed != null && !closed.isCompleted) closed.complete();
+        },
+        onDone: () {
+          final closed = _streamClosed;
+          if (closed != null && !closed.isCompleted) closed.complete();
+        },
+      );
+      if (!mounted) {
+        await _recorder.cancel();
+        return;
+      }
+      setState(() => _recording = true);
+      _recordingTimer = Timer(
+        _maxRecordingDuration,
+        () => unawaited(_transcribeRecording()),
+      );
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _recording = false;
+          _error = tx(
+            'Nie udało się rozpocząć nagrywania: $error',
+            'Could not start recording: $error',
+          );
+        });
+      }
+    }
+  }
+
+  Future<void> _transcribeRecording() async {
+    if (!mounted || !_recording || _transcribing) return;
+    _recordingTimer?.cancel();
+    final settings = context.read<SettingsStore>();
+    setState(() {
+      _recording = false;
+      _transcribing = true;
+      _error = null;
+    });
+
+    try {
+      await _recorder.stop();
+      await _streamClosed?.future.timeout(const Duration(seconds: 3));
+      if (_streamError != null) throw StateError(_streamError!);
+      final pcmBytes = _pcm.takeBytes();
+      final transcript = await transcribeWorkoutSpeech(
+        provider: settings.aiProvider,
+        apiKey: settings.aiApiKey,
+        model: settings.aiModel,
+        baseUrl: settings.aiBaseUrl,
+        wavAudio: pcm16MonoToWav(pcmBytes, sampleRate: _sampleRate),
+      );
+      if (!mounted) return;
+      _controller.value = TextEditingValue(
+        text: transcript,
+        selection: TextSelection.collapsed(offset: transcript.length),
+      );
+      setState(() => _transcribing = false);
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _transcribing = false;
+          _error = tx(
+            'Nie udało się uzyskać transkrypcji AI: $error',
+            'AI transcription failed: $error',
+          );
+        });
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _recordingTimer?.cancel();
+    final subscription = _audioSubscription;
+    if (subscription != null) unawaited(subscription.cancel());
+    unawaited(_recorder.dispose());
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return AlertDialog(
+      scrollable: true,
+      title: Text(tx('Powiedz coś Trenerowi AI', 'Tell AI Coach')),
+      content: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 480),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            TextField(
+              controller: _controller,
+              autofocus: !widget.startVoiceRecording,
+              minLines: 1,
+              maxLines: 3,
+              textInputAction: TextInputAction.newline,
+              onChanged: (_) => setState(() {}),
+              decoration: InputDecoration(
+                hintText: tx(
+                  'np. zwolnij trochę, ciężko mi / zrób mocniejszy interwał',
+                  'e.g. slow down a bit, hard effort / push harder',
+                ),
+                border: const OutlineInputBorder(),
+                suffixIcon: IconButton(
+                  onPressed: _recording
+                      ? _transcribeRecording
+                      : _transcribing
+                      ? null
+                      : _startRecording,
+                  icon: _transcribing
+                      ? const SizedBox(
+                          width: 20,
+                          height: 20,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : Icon(_recording ? Icons.stop : Icons.mic),
+                  tooltip: _recording
+                      ? tx('Zakończ nagranie', 'Stop recording')
+                      : tx('Nagraj wiadomość głosową', 'Record voice message'),
+                ),
+              ),
+            ),
+            if (_recording || _transcribing) ...[
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  if (_transcribing)
+                    const SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  else
+                    Icon(Icons.mic, size: 16, color: cs.error),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      _recording
+                          ? tx(
+                              'Nagrywam — zatrzymaj, aby wysłać audio do AI. Limit 25 s.',
+                              'Recording — stop to send audio to AI. 25 s limit.',
+                            )
+                          : tx(
+                              'AI przepisuje nagranie…',
+                              'AI is transcribing the recording…',
+                            ),
+                      style: TextStyle(
+                        color: cs.onSurfaceVariant,
+                        fontSize: 12,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+            if (_error != null) ...[
+              const SizedBox(height: 8),
+              Text(_error!, style: TextStyle(color: cs.error, fontSize: 12)),
+            ],
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: Text(tx('Anuluj', 'Cancel')),
+        ),
+        FilledButton(
+          onPressed:
+              _controller.text.trim().isEmpty || _recording || _transcribing
+              ? null
+              : () => Navigator.pop(context, _controller.text.trim()),
+          child: Text(tx('Wyślij', 'Send')),
+        ),
+      ],
     );
   }
 }
@@ -692,10 +952,7 @@ class _LiveMetricDetailPanel extends StatelessWidget {
   final MetricDetail detail;
   final VoidCallback onClose;
 
-  const _LiveMetricDetailPanel({
-    required this.detail,
-    required this.onClose,
-  });
+  const _LiveMetricDetailPanel({required this.detail, required this.onClose});
 
   @override
   Widget build(BuildContext context) {

@@ -6,6 +6,8 @@
 	<false/>
 	<key>NSBluetoothAlwaysUsageDescription</key>
 	<string>Koşu bandınıza ve nabız bandınıza bağlanmak için Bluetooth gerekir.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>AI antrenörüne sesli mesaj göndermek için mikrofon gerekir.</string>
 	<key>CADisableMinimumFrameDurationOnPhone</key>
 	<true/>
 	<key>CFBundleDevelopmentRegion</key>

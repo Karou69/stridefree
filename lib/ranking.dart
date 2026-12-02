@@ -12,10 +12,16 @@ enum RaceDifficulty { auto, casual, moderate, fast, elite, ghostsOnly }
 String raceDifficultyLabel(RaceDifficulty d) => switch (d) {
   RaceDifficulty.auto => tx('Dopasowany (Auto)', 'Auto-matched'),
   RaceDifficulty.casual => tx('Rekreacyjny (4–8 km/h)', 'Casual (4–8 km/h)'),
-  RaceDifficulty.moderate => tx('Średni (6,5–10,5 km/h)', 'Moderate (6.5–10.5)'),
+  RaceDifficulty.moderate => tx(
+    'Średni (6,5–10,5 km/h)',
+    'Moderate (6.5–10.5)',
+  ),
   RaceDifficulty.fast => tx('Szybki (9–13,5 km/h)', 'Fast (9–13.5 km/h)'),
   RaceDifficulty.elite => tx('Elita (11,5–17 km/h)', 'Elite (11.5–17 km/h)'),
-  RaceDifficulty.ghostsOnly => tx('Tylko moje duchy (PR)', 'My Ghosts only (PR)'),
+  RaceDifficulty.ghostsOnly => tx(
+    'Tylko moje duchy (PR)',
+    'My Ghosts only (PR)',
+  ),
 };
 
 class RaceRunner {
@@ -51,6 +57,12 @@ class RaceRunner {
        _amp = amp,
        _ghostSamples = ghostSamples,
        currentSpeedKmh = baseSpeedKmh;
+}
+
+double _sampleStandardNormal(math.Random random) {
+  final u1 = math.max(random.nextDouble(), 1e-12);
+  final u2 = random.nextDouble();
+  return math.sqrt(-2 * math.log(u1)) * math.cos(2 * math.pi * u2);
 }
 
 class LiveRaceEngine {
@@ -218,21 +230,23 @@ class LiveRaceEngine {
     }
 
     if (difficulty != RaceDifficulty.ghostsOnly) {
-      final double minSpd, maxSpd;
+      double meanSpd, stdDev, minSpd, maxSpd;
       if (difficulty == RaceDifficulty.auto) {
         final recent = validHist.take(8).toList();
         final anchor = recent.isNotEmpty
             ? recent.fold(0.0, (a, s) => a + s.avgSpeed) / recent.length
             : (initialSpeedKmh >= 3.5 ? initialSpeedKmh : 7.5);
-        minSpd = (anchor * 0.72).clamp(3.2, 16.0);
-        maxSpd = (anchor * 1.28).clamp(minSpd + 2.0, 20.0);
+        meanSpd = anchor.clamp(3.2, 16.0).toDouble();
+        stdDev = math.max(0.75, meanSpd * 0.12).toDouble();
+        minSpd = (meanSpd - 2 * stdDev).clamp(3.0, 20.0).toDouble();
+        maxSpd = (meanSpd + 2 * stdDev).clamp(minSpd + 0.5, 20.0).toDouble();
       } else {
-        (minSpd, maxSpd) = switch (difficulty) {
-          RaceDifficulty.casual => (4.2, 7.8),
-          RaceDifficulty.moderate => (6.5, 10.5),
-          RaceDifficulty.fast => (8.8, 13.5),
-          RaceDifficulty.elite => (11.5, 17.0),
-          _ => (5.0, 10.0),
+        (meanSpd, stdDev, minSpd, maxSpd) = switch (difficulty) {
+          RaceDifficulty.casual => (6.0, 0.9, 4.2, 7.8),
+          RaceDifficulty.moderate => (8.5, 1.0, 6.5, 10.5),
+          RaceDifficulty.fast => (11.15, 1.1, 8.8, 13.5),
+          RaceDifficulty.elite => (14.25, 1.375, 11.5, 17.0),
+          _ => (7.5, 1.0, 5.0, 10.0),
         };
       }
 
@@ -241,11 +255,9 @@ class LiveRaceEngine {
       final needed = (targetTotal - runners.length).clamp(0, names.length);
 
       for (var i = 0; i < needed; i++) {
-        final frac = needed <= 1 ? 0.5 : i / (needed - 1);
-        final jitter = (rnd.nextDouble() - 0.5) * 0.6;
-        final spd = (minSpd + (maxSpd - minSpd) * frac + jitter).clamp(
-          3.0,
-          22.0,
+        final spd = (meanSpd + _sampleStandardNormal(rnd) * stdDev).clamp(
+          minSpd,
+          maxSpd,
         );
         final (rName, rFlag) = names[i];
         runners.add(
@@ -287,8 +299,9 @@ class LiveRaceEngine {
         final raw = idx < samples.length ? samples[idx] : r.baseSpeedKmh;
         spd = raw > 0.5 ? raw : r.baseSpeedKmh;
       } else {
-        spd = (r.baseSpeedKmh + math.sin(elapsedSec * 0.045 + r._phase) * r._amp)
-            .clamp(2.5, 24.0);
+        spd =
+            (r.baseSpeedKmh + math.sin(elapsedSec * 0.045 + r._phase) * r._amp)
+                .clamp(2.5, 24.0);
       }
       r.currentSpeedKmh = spd;
       r.distanceM += spd / 3.6 * dt;
@@ -306,8 +319,11 @@ class LiveRaceEngine {
       ..sort((a, b) {
         final cmp = b.distanceM.compareTo(a.distanceM);
         if (cmp != 0) return cmp;
-        if (a.isUser != b.isUser) return a.isUser ? -1 : 1;
-        return a.baseSpeedKmh.compareTo(b.baseSpeedKmh);
+        final speedCmp = b.currentSpeedKmh.compareTo(a.currentSpeedKmh);
+        if (speedCmp != 0) return speedCmp;
+        final baseSpeedCmp = b.baseSpeedKmh.compareTo(a.baseSpeedKmh);
+        if (baseSpeedCmp != 0) return baseSpeedCmp;
+        return a.id.compareTo(b.id);
       });
     for (var i = 0; i < _standings.length; i++) {
       _standings[i].place = i + 1;
@@ -452,8 +468,11 @@ LeagueInfo computeLeagueInfo(
   required String userName,
 }) {
   final now = DateTime.now();
-  final monday = DateTime(now.year, now.month, now.day)
-      .subtract(Duration(days: now.weekday - 1));
+  final monday = DateTime(
+    now.year,
+    now.month,
+    now.day,
+  ).subtract(Duration(days: now.weekday - 1));
   final d30 = now.subtract(const Duration(days: 30));
 
   var weeklyKm = 0.0;
@@ -464,54 +483,61 @@ LeagueInfo computeLeagueInfo(
   }
 
   final scoreKm = math.max(weeklyKm, monthlyKm / 3.5);
-  final (tierName, tierBadge, tierColor, lowKm, highKm, nextName, nextKm) =
-      switch (scoreKm) {
-        < 10 => (
-          tx('Liga Brązowa', 'Bronze League'),
-          '🥉',
-          const Color(0xFFCD7F32),
-          2.0,
-          14.0,
-          tx('Srebrna', 'Silver'),
-          10.0,
-        ),
-        < 25 => (
-          tx('Liga Srebrna', 'Silver League'),
-          '🥈',
-          const Color(0xFFB0BEC5),
-          8.0,
-          28.0,
-          tx('Złota', 'Gold'),
-          25.0,
-        ),
-        < 45 => (
-          tx('Liga Złota', 'Gold League'),
-          '🥇',
-          const Color(0xFFFFD54F),
-          18.0,
-          50.0,
-          tx('Platynowa', 'Platinum'),
-          45.0,
-        ),
-        < 75 => (
-          tx('Liga Platynowa', 'Platinum League'),
-          '💎',
-          const Color(0xFF4DD0E1),
-          35.0,
-          82.0,
-          tx('Diamentowa', 'Diamond'),
-          75.0,
-        ),
-        _ => (
-          tx('Liga Diamentowa', 'Diamond League'),
-          '👑',
-          const Color(0xFFB388FF),
-          55.0,
-          120.0,
-          null,
-          null,
-        ),
-      };
+  final (
+    tierName,
+    tierBadge,
+    tierColor,
+    lowKm,
+    highKm,
+    nextName,
+    nextKm,
+  ) = switch (scoreKm) {
+    < 10 => (
+      tx('Liga Brązowa', 'Bronze League'),
+      '🥉',
+      const Color(0xFFCD7F32),
+      2.0,
+      14.0,
+      tx('Srebrna', 'Silver'),
+      10.0,
+    ),
+    < 25 => (
+      tx('Liga Srebrna', 'Silver League'),
+      '🥈',
+      const Color(0xFFB0BEC5),
+      8.0,
+      28.0,
+      tx('Złota', 'Gold'),
+      25.0,
+    ),
+    < 45 => (
+      tx('Liga Złota', 'Gold League'),
+      '🥇',
+      const Color(0xFFFFD54F),
+      18.0,
+      50.0,
+      tx('Platynowa', 'Platinum'),
+      45.0,
+    ),
+    < 75 => (
+      tx('Liga Platynowa', 'Platinum League'),
+      '💎',
+      const Color(0xFF4DD0E1),
+      35.0,
+      82.0,
+      tx('Diamentowa', 'Diamond'),
+      75.0,
+    ),
+    _ => (
+      tx('Liga Diamentowa', 'Diamond League'),
+      '👑',
+      const Color(0xFFB388FF),
+      55.0,
+      120.0,
+      null,
+      null,
+    ),
+  };
 
   final weekSeed = monday.year * 100 + monday.month * 31 + monday.day;
   final rnd = math.Random(weekSeed);
@@ -857,8 +883,10 @@ class _LiveRankingDetailState extends State<LiveRankingDetail> {
                     if (!r.isUser)
                       Positioned(
                         left:
-                            ((r.distanceM - list.last.distanceM) / spanM)
-                                .clamp(0.0, 1.0) *
+                            ((r.distanceM - list.last.distanceM) / spanM).clamp(
+                              0.0,
+                              1.0,
+                            ) *
                             w,
                         child: Container(
                           width: 7,
@@ -938,10 +966,7 @@ class _RunnerRow extends StatelessWidget {
 
     return Container(
       margin: EdgeInsets.symmetric(vertical: compact ? 1.5 : 2),
-      padding: EdgeInsets.symmetric(
-        horizontal: 8,
-        vertical: compact ? 3.5 : 5,
-      ),
+      padding: EdgeInsets.symmetric(horizontal: 8, vertical: compact ? 3.5 : 5),
       decoration: BoxDecoration(
         color: runner.isUser
             ? cs.primaryContainer.withValues(alpha: 0.75)

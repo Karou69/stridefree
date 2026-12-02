@@ -3,8 +3,9 @@
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
+import 'dart:typed_data';
 
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart' show kIsWeb, visibleForTesting;
 
 import 'l10n.dart';
 import 'models.dart';
@@ -12,6 +13,18 @@ import 'models.dart';
 const kDefaultGeminiModel = 'gemini-3.5-flash-lite';
 const kSuggestedGeminiModels = ['gemini-3.5-flash-lite', 'gemini-3.5-flash'];
 const _geminiFallbacks = ['gemini-3.5-flash', 'gemini-3.0-flash'];
+const minAiSupervisionCheckSec = 30;
+const maxAiSupervisionCheckSec = 300;
+const defaultAiSupervisionCheckSec = 180;
+
+@visibleForTesting
+int aiSupervisionNextCheckSeconds(Map<String, dynamic> response) {
+  final suggested = response['nextCheckInSeconds'] ?? response['nextSec'];
+  final seconds = suggested is num
+      ? suggested.toInt()
+      : defaultAiSupervisionCheckSec;
+  return seconds.clamp(minAiSupervisionCheckSec, maxAiSupervisionCheckSec);
+}
 
 /// Buduje zwięzły (~130-170 tokenów) opis profilu i historii dla AI.
 String buildCompactAiContext(
@@ -43,11 +56,14 @@ String buildCompactAiContext(
     }
   }
   final avg7 = s7 > 0 ? (km7 / (s7 / 3600)).toStringAsFixed(1) : '0';
-  final recent = sessions.take(5).map((s) {
-    final dt = '${s.start.month}/${s.start.day}';
-    final hr = s.avgHr != null ? ' hr${s.avgHr}' : '';
-    return '$dt ${s.distanceKm.toStringAsFixed(1)}km ${(s.durationSec / 60).round()}m avg${s.avgSpeed.toStringAsFixed(1)}$hr';
-  }).join('; ');
+  final recent = sessions
+      .take(5)
+      .map((s) {
+        final dt = '${s.start.month}/${s.start.day}';
+        final hr = s.avgHr != null ? ' hr${s.avgHr}' : '';
+        return '$dt ${s.distanceKm.toStringAsFixed(1)}km ${(s.durationSec / 60).round()}m avg${s.avgSpeed.toStringAsFixed(1)}$hr';
+      })
+      .join('; ');
 
   return 'Profile:${heightCm.round()}cm,${weightKg.round()}kg,${age}y,HRmax${220 - age},lim${speedLimit.toStringAsFixed(0)}km/h'
       '${manualInclineEnabled ? ',manInc${manualInclinePct.toStringAsFixed(1)}%' : ''}\n'
@@ -59,6 +75,27 @@ Future<String> readHttpUtf8(HttpClientResponse res) async {
   final chunks = await res.toList();
   final bytes = chunks.expand((e) => e).toList();
   return utf8.decode(bytes, allowMalformed: true);
+}
+
+Uint8List pcm16MonoToWav(Uint8List pcm, {int sampleRate = 16000}) {
+  if (pcm.isEmpty || pcm.length.isOdd || sampleRate <= 0) {
+    throw ArgumentError('Expected non-empty mono PCM16 audio.');
+  }
+  final header = ByteData(44)
+    ..setUint32(0, 0x46464952, Endian.little)
+    ..setUint32(4, 36 + pcm.length, Endian.little)
+    ..setUint32(8, 0x45564157, Endian.little)
+    ..setUint32(12, 0x20746d66, Endian.little)
+    ..setUint32(16, 16, Endian.little)
+    ..setUint16(20, 1, Endian.little)
+    ..setUint16(22, 1, Endian.little)
+    ..setUint32(24, sampleRate, Endian.little)
+    ..setUint32(28, sampleRate * 2, Endian.little)
+    ..setUint16(32, 2, Endian.little)
+    ..setUint16(34, 16, Endian.little)
+    ..setUint32(36, 0x61746164, Endian.little)
+    ..setUint32(40, pcm.length, Endian.little);
+  return Uint8List.fromList([...header.buffer.asUint8List(), ...pcm]);
 }
 
 Future<String> _callAi({
@@ -144,7 +181,10 @@ Future<String> _callAi({
               .join();
           if (text.trim().isEmpty) {
             throw Exception(
-              tx('AI zwróciło pustą odpowiedź.', 'AI returned an empty response.'),
+              tx(
+                'AI zwróciło pustą odpowiedź.',
+                'AI returned an empty response.',
+              ),
             );
           }
           return text;
@@ -209,6 +249,167 @@ Future<String> _callAi({
       final choices = decoded['choices'] as List?;
       return (choices?.firstOrNull?['message']?['content'] as String?) ?? '';
     }
+  } finally {
+    client.close(force: true);
+  }
+}
+
+Future<String> transcribeWorkoutSpeech({
+  required String provider,
+  required String apiKey,
+  required String model,
+  required String baseUrl,
+  required Uint8List wavAudio,
+  Duration timeout = const Duration(seconds: 45),
+}) async {
+  if (kIsWeb) {
+    throw Exception(
+      tx(
+        'Transkrypcja AI wymaga aplikacji mobilnej lub desktopowej.',
+        'AI transcription requires the mobile or desktop app.',
+      ),
+    );
+  }
+  final key = apiKey.trim();
+  if (key.isEmpty) {
+    throw Exception(
+      tx(
+        'Dodaj klucz API w Profil → Generator AI, aby użyć transkrypcji AI.',
+        'Add an API key in Profile → AI Generator to use AI transcription.',
+      ),
+    );
+  }
+  if (wavAudio.length <= 44) {
+    throw ArgumentError('The audio recording is empty.');
+  }
+
+  final client = HttpClient()..connectionTimeout = const Duration(seconds: 12);
+  try {
+    if (provider == 'gemini') {
+      final selectedModel = model.trim();
+      final candidates = selectedModel.isEmpty
+          ? [kDefaultGeminiModel, ..._geminiFallbacks]
+          : [selectedModel];
+      Exception? lastError;
+      for (final candidate in candidates) {
+        final request = await client.postUrl(
+          Uri.parse(
+            'https://generativelanguage.googleapis.com/v1beta/models/$candidate:generateContent',
+          ),
+        );
+        request.headers
+          ..set(
+            HttpHeaders.contentTypeHeader,
+            'application/json; charset=utf-8',
+          )
+          ..set('x-goog-api-key', key);
+        request.add(
+          utf8.encode(
+            jsonEncode({
+              'contents': [
+                {
+                  'role': 'user',
+                  'parts': [
+                    {
+                      'text':
+                          'Transcribe all spoken words in this audio exactly. Preserve the original language. Return only the transcription, without quotes or commentary.',
+                    },
+                    {
+                      'inlineData': {
+                        'mimeType': 'audio/wav',
+                        'data': base64Encode(wavAudio),
+                      },
+                    },
+                  ],
+                },
+              ],
+              'generationConfig': {'maxOutputTokens': 512, 'temperature': 0},
+            }),
+          ),
+        );
+        final response = await request.close().timeout(timeout);
+        final body = await readHttpUtf8(response);
+        if (response.statusCode >= 200 && response.statusCode < 300) {
+          final decoded = jsonDecode(body) as Map;
+          final candidates = decoded['candidates'] as List?;
+          final parts = candidates?.firstOrNull?['content']?['parts'] as List?;
+          final transcript = (parts ?? const [])
+              .map((part) => (part as Map?)?['text'] as String? ?? '')
+              .join()
+              .trim();
+          if (transcript.isEmpty) {
+            throw Exception(
+              tx(
+                'AI nie rozpoznało mowy. Spróbuj nagrać wiadomość ponownie.',
+                'AI could not recognize the speech. Please record again.',
+              ),
+            );
+          }
+          return transcript;
+        }
+        final message = _extractErr(body);
+        lastError = Exception('Gemini API (${response.statusCode}): $message');
+        final canFallback =
+            selectedModel.isEmpty &&
+            (response.statusCode == 404 ||
+                response.statusCode == 503 ||
+                (response.statusCode == 400 &&
+                    message.toLowerCase().contains('not found')));
+        if (!canFallback) throw lastError;
+      }
+      throw lastError!;
+    }
+
+    final trimmedBaseUrl = baseUrl.trim().replaceFirst(RegExp(r'/+$'), '');
+    final endpoint = trimmedBaseUrl.isEmpty
+        ? 'https://api.openai.com/v1/audio/transcriptions'
+        : trimmedBaseUrl.endsWith('/chat/completions')
+        ? '${trimmedBaseUrl.substring(0, trimmedBaseUrl.length - '/chat/completions'.length)}/audio/transcriptions'
+        : '$trimmedBaseUrl/audio/transcriptions';
+    final boundary = 'StrideAudio${DateTime.now().microsecondsSinceEpoch}';
+    final payload = BytesBuilder(copy: false)
+      ..add(
+        utf8.encode(
+          '--$boundary\r\n'
+          'Content-Disposition: form-data; name="model"\r\n\r\n'
+          'whisper-1\r\n'
+          '--$boundary\r\n'
+          'Content-Disposition: form-data; name="response_format"\r\n\r\n'
+          'json\r\n'
+          '--$boundary\r\n'
+          'Content-Disposition: form-data; name="file"; filename="voice.wav"\r\n'
+          'Content-Type: audio/wav\r\n\r\n',
+        ),
+      )
+      ..add(wavAudio)
+      ..add(utf8.encode('\r\n--$boundary--\r\n'));
+    final request = await client.postUrl(Uri.parse(endpoint));
+    request.headers
+      ..set(
+        HttpHeaders.contentTypeHeader,
+        'multipart/form-data; boundary=$boundary',
+      )
+      ..set(HttpHeaders.authorizationHeader, 'Bearer $key');
+    final requestBody = payload.takeBytes();
+    request.contentLength = requestBody.length;
+    request.add(requestBody);
+    final response = await request.close().timeout(timeout);
+    final body = await readHttpUtf8(response);
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw Exception(
+        'AI transcription (${response.statusCode}): ${_extractErr(body)}',
+      );
+    }
+    final transcript = ((jsonDecode(body) as Map)['text'] as String?)?.trim();
+    if (transcript == null || transcript.isEmpty) {
+      throw Exception(
+        tx(
+          'AI nie zwróciło transkrypcji. Spróbuj nagrać wiadomość ponownie.',
+          'AI returned no transcription. Please record again.',
+        ),
+      );
+    }
+    return transcript;
   } finally {
     client.close(force: true);
   }
@@ -424,7 +625,9 @@ Future<AiSupervisionDecision> superviseWorkoutWithAi({
       'Speed bounds: ${minSpeed.toStringAsFixed(1)}..${maxSpeed.toStringAsFixed(1)} km/h. $incRule\n'
       'CRITICAL: Do NOT keep increasing speed every check-in! Once past 3m warm-up, hold a steady sustainable pace matching user history and preset (usually 5.5..8.5 km/h unless user is faster), changing by max ±1.0 km/h only when HR or user request calls for it.\n'
       'ALWAYS obey UserRequest immediately (e.g. if user asks to slow down, reduce speed!). Respect HR ceiling and cool down in last 3m.\n'
-      'Schema:{"speed":6.5,"incline":0,"mode":"steady","nextSec":180,"msg":"..."}';
+      'Choose nextCheckInSeconds dynamically: 30-60 during intervals, rapidly rising HR, or near the HR ceiling; 60-120 during warm-up or phase changes; 180-300 during stable running. '
+      'Never go below 30 or above 300 seconds.\n'
+      'Schema:{"speed":6.5,"incline":0,"mode":"steady","nextCheckInSeconds":180,"msg":"..."}';
 
   final remMin = ((targetDurationSec - elapsedSec) / 60)
       .clamp(0, 180)
@@ -456,13 +659,16 @@ Future<AiSupervisionDecision> superviseWorkoutWithAi({
     timeout: const Duration(seconds: 15),
   );
 
-  final j = jsonDecode(_stripJsonObject(raw)) as Map;
+  final j = jsonDecode(_stripJsonObject(raw)) as Map<String, dynamic>;
   final rawSpd = (j['speed'] as num?)?.toDouble() ?? currentSpeed;
   final maxDelta = (userRequest != null && userRequest.isNotEmpty) ? 3.5 : 1.5;
   final lowSafe = (currentSpeed - maxDelta).clamp(minSpeed, maxSpeed);
   final highSafe = (currentSpeed + maxDelta).clamp(minSpeed, maxSpeed);
   final spd = double.parse(
-    rawSpd.clamp(lowSafe, highSafe).clamp(minSpeed, maxSpeed).toStringAsFixed(1),
+    rawSpd
+        .clamp(lowSafe, highSafe)
+        .clamp(minSpeed, maxSpeed)
+        .toStringAsFixed(1),
   );
   final double? inc = (!supportsIncline || manualIncline)
       ? null
@@ -470,11 +676,15 @@ Future<AiSupervisionDecision> superviseWorkoutWithAi({
             .clamp(0.0, maxIncline)
             .roundToDouble();
   final mode = switch ((j['mode'] as String?)?.trim().toLowerCase()) {
-    'warmup' || 'build' || 'steady' || 'push' || 'recover' || 'cooldown' =>
-      (j['mode'] as String).trim().toLowerCase(),
+    'warmup' ||
+    'build' ||
+    'steady' ||
+    'push' ||
+    'recover' ||
+    'cooldown' => (j['mode'] as String).trim().toLowerCase(),
     _ => 'steady',
   };
-  final nextSec = ((j['nextSec'] as num?)?.toInt() ?? 180).clamp(90, 300);
+  final nextSec = aiSupervisionNextCheckSeconds(j);
   final msg = (j['msg'] as String?)?.trim();
 
   return AiSupervisionDecision(
@@ -483,7 +693,10 @@ Future<AiSupervisionDecision> superviseWorkoutWithAi({
     mode: mode,
     nextCheckSec: nextSec,
     message: (msg == null || msg.isEmpty)
-        ? tx('Utrzymuj równe, komfortowe tempo.', 'Hold a steady, comfortable pace.')
+        ? tx(
+            'Utrzymuj równe, komfortowe tempo.',
+            'Hold a steady, comfortable pace.',
+          )
         : msg,
     fromAi: true,
   );
@@ -534,7 +747,7 @@ AiSupervisionDecision localCoachDecision({
         targetSpeed: spd,
         targetIncline: (!supportsIncline || manualIncline) ? null : 0.0,
         mode: 'recover',
-        nextCheckSec: 180,
+        nextCheckSec: 90,
         message: tx(
           'Zwalniam zgodnie z prośbą do ${spd.toStringAsFixed(1)} km/h.',
           'Slowing down as requested to ${spd.toStringAsFixed(1)} km/h.',
@@ -552,7 +765,7 @@ AiSupervisionDecision localCoachDecision({
         targetSpeed: spd,
         targetIncline: (!supportsIncline || manualIncline) ? null : 0.0,
         mode: 'recover',
-        nextCheckSec: 150,
+        nextCheckSec: 90,
         message: tx(
           'Przechodzimy w spokojny marsz ${spd.toStringAsFixed(1)} km/h.',
           'Switching to an easy walk at ${spd.toStringAsFixed(1)} km/h.',
@@ -573,7 +786,7 @@ AiSupervisionDecision localCoachDecision({
       return AiSupervisionDecision(
         targetSpeed: spd,
         mode: 'push',
-        nextCheckSec: 150,
+        nextCheckSec: 60,
         message: tx(
           'Przyspieszam zgodnie z prośbą do ${spd.toStringAsFixed(1)} km/h!',
           'Picking up the pace to ${spd.toStringAsFixed(1)} km/h!',
@@ -589,7 +802,7 @@ AiSupervisionDecision localCoachDecision({
     return AiSupervisionDecision(
       targetSpeed: spd,
       mode: 'steady',
-      nextCheckSec: 180,
+      nextCheckSec: 90,
       message: tx(
         'Przyjęto — utrzymuję tempo ${spd.toStringAsFixed(1)} km/h.',
         'Got it — holding ${spd.toStringAsFixed(1)} km/h.',
@@ -624,7 +837,7 @@ AiSupervisionDecision localCoachDecision({
       targetSpeed: spd,
       targetIncline: (!supportsIncline || manualIncline) ? null : 0.0,
       mode: 'cooldown',
-      nextCheckSec: 90,
+      nextCheckSec: 60,
       message: tx(
         'Schłodzenie: spokojny marsz ${spd.toStringAsFixed(1)} km/h.',
         'Cool-down: easy ${spd.toStringAsFixed(1)} km/h.',
@@ -640,7 +853,7 @@ AiSupervisionDecision localCoachDecision({
       targetSpeed: spd,
       targetIncline: (!supportsIncline || manualIncline) ? null : 0.0,
       mode: 'recover',
-      nextCheckSec: 90,
+      nextCheckSec: 45,
       message: tx(
         'Tętno $hr bpm powyżej limitu — zwalniam do ${spd.toStringAsFixed(1)} km/h.',
         'HR $hr bpm above ceiling — easing to ${spd.toStringAsFixed(1)} km/h.',
@@ -665,7 +878,7 @@ AiSupervisionDecision localCoachDecision({
       targetSpeed: spd,
       targetIncline: baseInc,
       mode: wantPush ? 'push' : 'recover',
-      nextCheckSec: 120,
+      nextCheckSec: 60,
       message: wantPush
           ? tx(
               'Interwał: przyspieszam do ${spd.toStringAsFixed(1)} km/h!',
@@ -698,7 +911,11 @@ AiSupervisionDecision localCoachDecision({
     targetSpeed: spd,
     targetIncline: baseInc,
     mode: mode,
-    nextCheckSec: 180,
+    nextCheckSec: mode == 'recover'
+        ? 60
+        : mode == 'build'
+        ? 120
+        : 180,
     message: isApiOffline
         ? tx(
             'Asystent lokalny: równe tempo ${spd.toStringAsFixed(1)} km/h.',
@@ -742,17 +959,15 @@ String _stripJsonObject(String raw) {
   return clean;
 }
 
-List<Segment> _expandAiSegmentBlock(
-  Map rs,
-  double maxSpd,
-  bool manualIncline,
-) {
+List<Segment> _expandAiSegmentBlock(Map rs, double maxSpd, bool manualIncline) {
   double spdClamp(num? v, double fallback) => double.parse(
     (v?.toDouble() ?? fallback).clamp(1.0, maxSpd).toStringAsFixed(1),
   );
   double incClamp(num? v, [double fallback = 0.0]) => manualIncline
       ? 0.0
-      : double.parse((v?.toDouble() ?? fallback).clamp(0.0, 15.0).toStringAsFixed(1));
+      : double.parse(
+          (v?.toDouble() ?? fallback).clamp(0.0, 15.0).toStringAsFixed(1),
+        );
 
   final type = (rs['type'] as String?)?.trim().toLowerCase() ?? 'flat';
 
@@ -760,7 +975,9 @@ List<Segment> _expandAiSegmentBlock(
     final total = ((rs['durationSec'] as num?)?.toInt() ?? 600).clamp(60, 7200);
     final minS = spdClamp(rs['minSpeed'] as num? ?? rs['speed'] as num?, 5.0);
     final peakS = spdClamp(
-      rs['peakSpeed'] as num? ?? rs['maxSpeed'] as num? ?? rs['endSpeed'] as num?,
+      rs['peakSpeed'] as num? ??
+          rs['maxSpeed'] as num? ??
+          rs['endSpeed'] as num?,
       (minS + 3.5).clamp(1.0, maxSpd),
     );
     final baseI = incClamp(rs['incline'] as num?);
@@ -792,7 +1009,9 @@ List<Segment> _expandAiSegmentBlock(
     final slowSec = ((rs['slowSec'] as num?)?.toInt() ?? 75).clamp(15, 1800);
     final fastSpd = spdClamp(rs['fastSpeed'] as num?, 10.5);
     final slowSpd = spdClamp(rs['slowSpeed'] as num?, 5.5);
-    final fastInc = incClamp(rs['fastIncline'] as num? ?? rs['incline'] as num?);
+    final fastInc = incClamp(
+      rs['fastIncline'] as num? ?? rs['incline'] as num?,
+    );
     final slowInc = incClamp(rs['slowIncline'] as num?, 0.0);
     return [
       for (var r = 0; r < reps; r++) ...[
@@ -805,8 +1024,14 @@ List<Segment> _expandAiSegmentBlock(
   if (type == 'pyramid') {
     final steps = ((rs['steps'] as num?)?.toInt() ?? 4).clamp(2, 10);
     final stepSec = ((rs['stepSec'] as num?)?.toInt() ?? 120).clamp(15, 1800);
-    final startS = spdClamp(rs['startSpeed'] as num? ?? rs['minSpeed'] as num?, 6.0);
-    final peakS = spdClamp(rs['peakSpeed'] as num? ?? rs['maxSpeed'] as num?, 11.0);
+    final startS = spdClamp(
+      rs['startSpeed'] as num? ?? rs['minSpeed'] as num?,
+      6.0,
+    );
+    final peakS = spdClamp(
+      rs['peakSpeed'] as num? ?? rs['maxSpeed'] as num?,
+      11.0,
+    );
     final baseI = incClamp(rs['incline'] as num?);
     final peakI = incClamp(rs['peakIncline'] as num?, baseI);
     final out = <Segment>[];
@@ -836,18 +1061,20 @@ List<Segment> _expandAiSegmentBlock(
   if (type == 'progression' || type == 'build') {
     final steps = ((rs['steps'] as num?)?.toInt() ?? 4).clamp(2, 12);
     final stepSec = ((rs['stepSec'] as num?)?.toInt() ?? 180).clamp(15, 1800);
-    final startS = spdClamp(rs['startSpeed'] as num? ?? rs['speed'] as num?, 6.0);
+    final startS = spdClamp(
+      rs['startSpeed'] as num? ?? rs['speed'] as num?,
+      6.0,
+    );
     final endS = spdClamp(rs['endSpeed'] as num?, 10.0);
-    final startI = incClamp(rs['startIncline'] as num? ?? rs['incline'] as num?);
+    final startI = incClamp(
+      rs['startIncline'] as num? ?? rs['incline'] as num?,
+    );
     final endI = incClamp(rs['endIncline'] as num?, startI);
     return [
       for (var i = 0; i < steps; i++)
         Segment(
           durationSec: stepSec,
-          speed: spdClamp(
-            startS + (endS - startS) * (i / (steps - 1)),
-            startS,
-          ),
+          speed: spdClamp(startS + (endS - startS) * (i / (steps - 1)), startS),
           incline: incClamp(
             startI + (endI - startI) * (i / (steps - 1)),
             startI,
@@ -859,8 +1086,14 @@ List<Segment> _expandAiSegmentBlock(
   if (type == 'wave' || type == 'waves') {
     final reps = ((rs['reps'] as num?)?.toInt() ?? 3).clamp(1, 10);
     final cycleSec = ((rs['cycleSec'] as num?)?.toInt() ?? 240).clamp(60, 1800);
-    final lowS = spdClamp(rs['lowSpeed'] as num? ?? rs['minSpeed'] as num?, 6.0);
-    final highS = spdClamp(rs['highSpeed'] as num? ?? rs['peakSpeed'] as num?, 9.5);
+    final lowS = spdClamp(
+      rs['lowSpeed'] as num? ?? rs['minSpeed'] as num?,
+      6.0,
+    );
+    final highS = spdClamp(
+      rs['highSpeed'] as num? ?? rs['peakSpeed'] as num?,
+      9.5,
+    );
     final baseI = incClamp(rs['incline'] as num?);
     final peakI = incClamp(rs['peakIncline'] as num?, baseI);
     const slices = 6;
@@ -877,8 +1110,10 @@ List<Segment> _expandAiSegmentBlock(
             durationSec: sliceDur,
             speed: sp0,
             endSpeed: sp1 == sp0 ? null : sp1,
-            incline: incClamp(baseI + (peakI - baseI) * ((s0 + s1) / 2), baseI)
-                .roundToDouble(),
+            incline: incClamp(
+              baseI + (peakI - baseI) * ((s0 + s1) / 2),
+              baseI,
+            ).roundToDouble(),
           ),
         );
       }
@@ -915,7 +1150,10 @@ List<WorkoutProgram> _parseAiProgramsJson(
     rawList = decoded;
   } else {
     throw FormatException(
-      tx('Nieprawidłowa odpowiedź JSON z AI.', 'Invalid JSON response from AI.'),
+      tx(
+        'Nieprawidłowa odpowiedź JSON z AI.',
+        'Invalid JSON response from AI.',
+      ),
     );
   }
 
@@ -952,7 +1190,10 @@ List<WorkoutProgram> _parseAiProgramsJson(
 
   if (out.isEmpty) {
     throw FormatException(
-      tx('AI nie wygenerowało poprawnych treningów.', 'AI returned no valid workouts.'),
+      tx(
+        'AI nie wygenerowało poprawnych treningów.',
+        'AI returned no valid workouts.',
+      ),
     );
   }
   return out;
