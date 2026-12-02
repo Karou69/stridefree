@@ -1202,6 +1202,28 @@ class _Metrics extends StatelessWidget {
     final supportsIncline = context.select<DeviceManager, bool>(
       (d) => d.treadmill?.supportsIncline ?? false,
     );
+    final showHeartRate = wc.settings.showHeartRate || hr != null;
+    final caloriesTile = _tap(
+      MetricDetail.calories,
+      MetricTile(
+        label: tx('Kalorie · jedz.', 'Calories · info'),
+        value: wc.kcal.toStringAsFixed(0),
+        unit: 'kcal',
+        icon: Icons.local_fire_department,
+      ),
+    );
+    final heartRateTile = _tap(
+      MetricDetail.heartRate,
+      MetricTile(
+        label: zone > 0
+            ? tx('Tętno · ${zoneNames[zone]}', 'HR · ${zoneNames[zone]}')
+            : tx('Tętno · strefy', 'HR · zones'),
+        value: hr?.toString() ?? '--',
+        unit: 'bpm',
+        icon: Icons.favorite,
+        color: zone > 0 ? zoneColors[zone] : null,
+      ),
+    );
     final tiles = [
       _tap(
         MetricDetail.track,
@@ -1212,15 +1234,7 @@ class _Metrics extends StatelessWidget {
           icon: Icons.stadium_outlined,
         ),
       ),
-      _tap(
-        MetricDetail.calories,
-        MetricTile(
-          label: tx('Kalorie · jedz.', 'Calories · info'),
-          value: wc.kcal.toStringAsFixed(0),
-          unit: 'kcal',
-          icon: Icons.local_fire_department,
-        ),
-      ),
+      if (showHeartRate) heartRateTile else caloriesTile,
       _tap(
         MetricDetail.steps,
         MetricTile(
@@ -1245,19 +1259,7 @@ class _Metrics extends StatelessWidget {
           unit: '%',
           icon: Icons.terrain,
         ),
-      if (wc.settings.showHeartRate || hr != null)
-        _tap(
-          MetricDetail.heartRate,
-          MetricTile(
-            label: zone > 0
-                ? tx('Tętno · ${zoneNames[zone]}', 'HR · ${zoneNames[zone]}')
-                : tx('Tętno · strefy', 'HR · zones'),
-            value: hr?.toString() ?? '--',
-            unit: 'bpm',
-            icon: Icons.favorite,
-            color: zone > 0 ? zoneColors[zone] : null,
-          ),
-        ),
+      if (showHeartRate) caloriesTile,
       _tap(
         MetricDetail.elevation,
         MetricTile(
