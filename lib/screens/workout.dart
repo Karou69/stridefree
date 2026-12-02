@@ -174,22 +174,16 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
         if (!didPop) _confirmStop(context);
       },
       child: Scaffold(
-        appBar: isLandscape
-            ? null
-            : AppBar(
-                title: Text(wc.title),
-                leading: IconButton(
-                  icon: const Icon(Icons.close),
-                  onPressed: () => _confirmStop(context),
-                ),
-              ),
+        appBar: null,
         body: SafeArea(
           child: LayoutBuilder(
             builder: (context, c) {
               final wide = c.maxWidth > 680;
+              final splitMetrics = wide && isLandscape;
               final liveStats = _LiveWorkoutStats(
                 activeDetail: activeDetail,
                 rankingMinimized: rankingMinimized,
+                splitMetrics: splitMetrics,
                 onOpenDetail: (d) => setState(() => activeDetail = d),
                 onToggleMinimize: () =>
                     setState(() => rankingMinimized = !rankingMinimized),
@@ -200,6 +194,18 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
                 rightSidePanel = _LiveMetricDetailPanel(
                   detail: activeDetail!,
                   onClose: () => setState(() => activeDetail = null),
+                );
+              } else if (splitMetrics) {
+                rightSidePanel = Column(
+                  children: [
+                    const _Controls(hideManualIncline: true),
+                    const SizedBox(height: 8),
+                    _LiveMetricTiles(
+                      secondary: true,
+                      compact: true,
+                      onOpenDetail: (d) => setState(() => activeDetail = d),
+                    ),
+                  ],
                 );
               }
 
@@ -983,12 +989,14 @@ class _LiveMetricDetailPanel extends StatelessWidget {
 class _LiveWorkoutStats extends StatefulWidget {
   final MetricDetail? activeDetail;
   final bool rankingMinimized;
+  final bool splitMetrics;
   final ValueChanged<MetricDetail?> onOpenDetail;
   final VoidCallback onToggleMinimize;
 
   const _LiveWorkoutStats({
     required this.activeDetail,
     required this.rankingMinimized,
+    required this.splitMetrics,
     required this.onOpenDetail,
     required this.onToggleMinimize,
   });
@@ -1003,10 +1011,7 @@ class _LiveWorkoutStatsState extends State<_LiveWorkoutStats> {
   @override
   Widget build(BuildContext context) {
     final wc = context.watch<WorkoutController>();
-    final settings = context.watch<SettingsStore>();
     final cs = Theme.of(context).colorScheme;
-    final hr = wc.hr;
-    final zone = settings.hrZone(hr);
     final paused = wc.state == RunState.paused;
     final isLandscape =
         MediaQuery.orientationOf(context) == Orientation.landscape;
@@ -1075,10 +1080,9 @@ class _LiveWorkoutStatsState extends State<_LiveWorkoutStats> {
             ),
           ],
           SizedBox(height: isLandscape ? 6 : 10),
-          _Metrics(
-            wc: wc,
-            hr: hr,
-            zone: zone,
+          _LiveMetricTiles(
+            secondary: false,
+            firstRowOnly: widget.splitMetrics,
             compact: isLandscape,
             onOpenDetail: widget.onOpenDetail,
           ),
@@ -1140,17 +1144,50 @@ class _Hero extends StatelessWidget {
   }
 }
 
+class _LiveMetricTiles extends StatelessWidget {
+  final bool secondary;
+  final bool firstRowOnly;
+  final bool compact;
+  final ValueChanged<MetricDetail> onOpenDetail;
+
+  const _LiveMetricTiles({
+    this.secondary = false,
+    this.firstRowOnly = false,
+    this.compact = false,
+    required this.onOpenDetail,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final wc = context.watch<WorkoutController>();
+    final settings = context.watch<SettingsStore>();
+    return _Metrics(
+      wc: wc,
+      hr: wc.hr,
+      zone: settings.hrZone(wc.hr),
+      compact: compact,
+      secondary: secondary,
+      firstRowOnly: firstRowOnly,
+      onOpenDetail: onOpenDetail,
+    );
+  }
+}
+
 class _Metrics extends StatelessWidget {
   final WorkoutController wc;
   final int? hr;
   final int zone;
   final bool compact;
+  final bool secondary;
+  final bool firstRowOnly;
   final ValueChanged<MetricDetail> onOpenDetail;
   const _Metrics({
     required this.wc,
     required this.hr,
     required this.zone,
     this.compact = false,
+    this.secondary = false,
+    this.firstRowOnly = false,
     required this.onOpenDetail,
   });
 
@@ -1231,6 +1268,11 @@ class _Metrics extends StatelessWidget {
         ),
       ),
     ];
+    final visibleTiles = firstRowOnly
+        ? tiles.take(3).toList()
+        : secondary
+        ? tiles.skip(3).toList()
+        : tiles;
     return GridView(
       gridDelegate: compact
           ? const SliverGridDelegateWithFixedCrossAxisCount(
@@ -1247,13 +1289,14 @@ class _Metrics extends StatelessWidget {
             ),
       shrinkWrap: true,
       physics: const NeverScrollableScrollPhysics(),
-      children: tiles,
+      children: visibleTiles,
     );
   }
 }
 
 class _Controls extends StatelessWidget {
-  const _Controls();
+  final bool hideManualIncline;
+  const _Controls({this.hideManualIncline = false});
 
   static const _speedPresets = [3.0, 5.0, 6.5, 8.0, 10.0, 12.0];
   static const _inclinePresets = [0.0, 3.0, 6.0, 9.0, 12.0];
@@ -1309,7 +1352,7 @@ class _Controls extends StatelessWidget {
             ],
           ),
         ],
-        if (manualEnabled) ...[
+        if (manualEnabled && !hideManualIncline) ...[
           SizedBox(height: isLandscape ? 8 : 12),
           Card(
             margin: EdgeInsets.zero,
@@ -1335,7 +1378,7 @@ class _Controls extends StatelessWidget {
                   context.read<SettingsStore>().setManualIncline(active: v),
             ),
           ),
-        ] else if (supportsIncline) ...[
+        ] else if (!manualEnabled && supportsIncline) ...[
           const SizedBox(height: 12),
           AdjustControl(
             label: tx('Nachylenie (%)', 'Incline (%)'),
