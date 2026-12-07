@@ -220,6 +220,22 @@ class SettingsScreen extends StatelessWidget {
               value: s.smoothSpeedRamp,
               onChanged: s.setSmoothSpeedRamp,
             ),
+            SwitchListTile(
+              title: Text(
+                tx(
+                  'Przekraczaj maks. prędkość bieżni',
+                  'Allow exceeding treadmill max speed',
+                ),
+              ),
+              subtitle: Text(
+                tx(
+                  'Pozwala wysyłać prędkość powyżej limitu zgłoszonego przez bieżnię (do limitu prędkości w ustawieniach)',
+                  'Allows sending speed above the treadmill reported max (up to your speed limit)',
+                ),
+              ),
+              value: s.allowOverMaxSpeed,
+              onChanged: s.setAllowOverMaxSpeed,
+            ),
             const Divider(height: 16),
             Builder(
               builder: (_) {

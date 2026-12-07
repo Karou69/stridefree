@@ -65,6 +65,13 @@ class SettingsStore extends ChangeNotifier {
   String aiBaseUrl = prefs.getString('aiUrl') ?? '';
 
   bool useTfLiteCoach = prefs.getBool('tfliteCoach') ?? false;
+  bool allowOverMaxSpeed = prefs.getBool('allowOverMaxSpeed') ?? false;
+
+  void setAllowOverMaxSpeed(bool v) {
+    allowOverMaxSpeed = v;
+    prefs.setBool('allowOverMaxSpeed', v);
+    notifyListeners();
+  }
 
   void setTfLiteCoach(bool v) {
     useTfLiteCoach = v;
@@ -1289,7 +1296,10 @@ class WorkoutController extends ChangeNotifier {
     dev.setTrainingState(true);
 
     final minS = t.minSpeed;
-    _commandedSpeed = speed.clamp(minS, t.maxSpeed);
+    final effectiveMax = settings.allowOverMaxSpeed
+        ? settings.speedLimit
+        : t.maxSpeed;
+    _commandedSpeed = speed.clamp(minS, effectiveMax);
     _lastSentSpeed = -1;
 
     WorkoutBackground.start(title, tx('Trening rozpoczęty', 'Workout started'));
