@@ -1,0 +1,31 @@
+﻿Running Gradle task 'assembleRelease'...                        
+flutter : e: file:///C:/Users/cieplydran/Desktop/stridefree/android/app/build.gradle.kts:74:9: Unresolved reference 'mergeDuplicateResources'.
+At line:1 char:1
++ flutter build apk --release 2>&1 | Out-File -FilePath "c:\Users\ciepl ...
++ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (e: file:///C:/U...cateResources'.:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+
+FAILURE: Build failed with an exception.
+
+* Where:
+Build file 'C:\Users\cieplydran\Desktop\stridefree\android\app\build.gradle.kts' line: 74
+
+* What went wrong:
+Script compilation error:
+
+  Line 74:         mergeDuplicateResources = true
+                   ^ Unresolved reference 'mergeDuplicateResources'.
+
+1 error
+
+* Try:
+> Run with --stacktrace option to get the stack trace.
+> Run with --info or --debug option to get more log output.
+> Run with --scan to get full insights from a Build Scan (powered by Develocity).
+> Get more help at https://help.gradle.org.
+
+BUILD FAILED in 1s
+Running Gradle task 'assembleRelease'...                         2┬á147ms
+Gradle task assembleRelease failed with exit code 1

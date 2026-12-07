@@ -9,6 +9,7 @@ import 'screens/history.dart';
 import 'screens/home.dart';
 import 'screens/programs.dart';
 import 'screens/settings.dart';
+import 'device_manager.dart';
 import 'state.dart';
 
 Future<void> main() async {
@@ -26,7 +27,13 @@ Future<void> main() async {
   final settings = SettingsStore()..applyLanguage();
   final history = HistoryStore();
   final programs = ProgramStore();
-  final devices = DeviceManager();
+  final devices = BleDeviceManager()
+    ..configure(
+      age: settings.age,
+      weightKg: settings.weightKg,
+      fitshowMiles: settings.fitshowMiles,
+      preferFitShow: settings.preferFitShow,
+    );
   final workout = WorkoutController(
     devices,
     settings,

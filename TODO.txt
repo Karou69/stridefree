@@ -1,0 +1,11 @@
+# TODO - StrideFree (Analiza i plan napraw)
+
+## Zrobione
+- [x] Naprawiono błędy kompilacji w `lib/device_manager.dart` (`busy`, `error`, `strapHr`, `hrmBattery`, `heartRate`, `_lastHr`, `connectDemo()`, `connectTreadmill()`, import `state.dart`).
+- [x] `flutter analyze` przechodzi z 0 błędami kompilacji.
+- [x] Odtworzono błąd szarego tła na `WorkoutScreen` testem widgetowym `test/workout_screen_test.dart`: przyczyną był `ProviderNotFoundException` dla `DeviceManager` w `lib/screens/workout.dart` (linie 344, 1203, 1319) — aplikacja dostarcza `BleDeviceManager`, a nie `DeviceManager`.
+- [x] Zamieniono `DeviceManager` na `BleDeviceManager` w `lib/screens/workout.dart`.
+- [x] Wszystkie 28 testów (`flutter test`) przechodzą bez błędów.
+
+## Porządki (opcjonalnie)
+- [ ] Usunąć nieużywane pola `_inputLen` i `_outputLen` w `lib/tflite_coach.dart`.

@@ -9,6 +9,7 @@ import 'package:flutter/foundation.dart' show kIsWeb, visibleForTesting;
 
 import 'l10n.dart';
 import 'models.dart';
+import 'tflite_coach.dart';
 
 const kDefaultGeminiModel = 'gemini-3.5-flash-lite';
 const kSuggestedGeminiModels = ['gemini-3.5-flash-lite', 'gemini-3.5-flash'];
@@ -703,6 +704,8 @@ Future<AiSupervisionDecision> superviseWorkoutWithAi({
 }
 
 /// Niezawodny lokalny silnik adaptacyjny (działa bez internetu, reaguje też na polecenia tekstowe).
+/// Gdy [useTfLiteCoach] jest true i model TFLite został załadowany, sugerowane tempo i tryb
+/// pochodzą z lekkiej sieci neuronowej zamiast sztywnych reguł.
 AiSupervisionDecision localCoachDecision({
   required AiCoachPreset preset,
   required int targetDurationSec,
@@ -718,6 +721,8 @@ AiSupervisionDecision localCoachDecision({
   required int? targetHrCeiling,
   required bool isApiOffline,
   String? userRequest,
+  TfLiteCoach? tfliteCoach,
+  bool useTfLiteCoach = false,
 }) {
   double clampSpd(double v) =>
       double.parse(v.clamp(minSpeed, maxSpeed).toStringAsFixed(1));
@@ -906,6 +911,73 @@ AiSupervisionDecision localCoachDecision({
     }
   }
   final spd = clampSpd(nextSpd);
+
+  // Sugestia sieci neuronowej TFLite (jeśli włączona i załadowana)
+  if (useTfLiteCoach && tfliteCoach != null && tfliteCoach.isLoaded) {
+    final double defaultCruise = switch (preset) {
+      AiCoachPreset.fatBurn => 5.8,
+      AiCoachPreset.endurance => 7.2,
+      AiCoachPreset.intervals => 8.0,
+      AiCoachPreset.recovery => 5.0,
+      AiCoachPreset.custom => 6.8,
+    };
+    final presetIndex = switch (preset) {
+      AiCoachPreset.fatBurn => 0,
+      AiCoachPreset.endurance => 1,
+      AiCoachPreset.intervals => 2,
+      AiCoachPreset.recovery => 3,
+      AiCoachPreset.custom => 4,
+    };
+
+    final pred = tfliteCoach.predict(
+      currentSpeed: currentSpeed,
+      defaultCruise: defaultCruise,
+      hr: hr,
+      hrTrendBpmPerMin: 0,
+      maxHr: maxHr,
+      targetHrCeiling: targetHrCeiling ?? (maxHr * 0.90).round(),
+      elapsedSec: elapsedSec,
+      targetDurationSec: targetDurationSec,
+      presetIndex: presetIndex,
+      supportsIncline: supportsIncline,
+      manualIncline: manualIncline,
+    );
+
+    if (pred != null) {
+      final (speedDelta, modeIndex) = pred;
+      final rawSpd = currentSpeed + speedDelta;
+      final ceiling = targetHrCeiling ?? (maxHr * 0.90).round();
+      final safeSpd = (hr != null && hr > ceiling)
+          ? clampSpd(currentSpeed - 0.6)
+          : clampSpd(rawSpd.clamp(minSpeed, maxSpeed));
+      final tfliteMode = switch (modeIndex) {
+        0 => 'warmup',
+        1 => 'build',
+        2 => 'steady',
+        3 => 'push',
+        4 => 'recover',
+        5 => 'cooldown',
+        _ => 'steady',
+      };
+      return AiSupervisionDecision(
+        targetSpeed: safeSpd,
+        targetIncline: (!supportsIncline || manualIncline)
+            ? null
+            : (baseInc ?? 0.0),
+        mode: tfliteMode,
+        nextCheckSec: tfliteMode == 'recover'
+            ? 60
+            : tfliteMode == 'build'
+            ? 120
+            : 180,
+        message: tx(
+          'Trening sieci: tempo ${safeSpd.toStringAsFixed(1)} km/h.',
+          'Network coach: ${safeSpd.toStringAsFixed(1)} km/h.',
+        ),
+        fromAi: false,
+      );
+    }
+  }
 
   return AiSupervisionDecision(
     targetSpeed: spd,

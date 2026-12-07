@@ -8,6 +8,7 @@ import 'package:provider/provider.dart';
 import 'package:record/record.dart';
 
 import '../ai_generator.dart';
+import '../device_manager.dart';
 import '../l10n.dart';
 import '../models.dart';
 import '../ranking.dart';
@@ -22,7 +23,7 @@ Future<void> startWorkout(
   Goal goal = Goal.none,
 }) async {
   final wc = context.read<WorkoutController>();
-  if (!context.read<DeviceManager>().connected) {
+  if (!context.read<BleDeviceManager>().connected) {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
@@ -310,7 +311,7 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
     onPressed: () async {
       final ok = await wc.togglePause();
       if (!ok && context.mounted) {
-        final dev = context.read<DeviceManager>();
+        final dev = context.read<BleDeviceManager>();
         final message = !dev.connected
             ? tx(
                 'Bieżnia nie jest połączona. Możesz wznowić po ponownym połączeniu.',
@@ -340,7 +341,7 @@ class _WorkoutHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final wc = context.watch<WorkoutController>();
-    final dev = context.watch<DeviceManager>();
+    final dev = context.watch<BleDeviceManager>();
     final cs = Theme.of(context).colorScheme;
     final seg = wc.currentSegment;
     final next = wc.nextSegment;
@@ -1199,7 +1200,7 @@ class _Metrics extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final supportsIncline = context.select<DeviceManager, bool>(
+    final supportsIncline = context.select<BleDeviceManager, bool>(
       (d) => d.treadmill?.supportsIncline ?? false,
     );
     final showHeartRate = wc.settings.showHeartRate || hr != null;
@@ -1315,7 +1316,7 @@ class _Controls extends StatelessWidget {
     final targetIncline = context.select<WorkoutController, double>(
       (w) => w.targetIncline,
     );
-    final supportsIncline = context.select<DeviceManager, bool>(
+    final supportsIncline = context.select<BleDeviceManager, bool>(
       (d) => d.treadmill?.supportsIncline ?? false,
     );
     final manualEnabled = context.select<SettingsStore, bool>(

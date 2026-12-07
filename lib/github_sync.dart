@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'ai_generator.dart' show readHttpUtf8;
 import 'l10n.dart';
 import 'models.dart';
+import 'state.dart' show prefs;
 
 class GitHubSyncResult {
   final int pulledSessions;
@@ -122,6 +123,22 @@ Future<GitHubSyncResult> syncWithGitHub({
             WorkoutProgram.fromJson(Map<String, dynamic>.from(e as Map)),
           );
         }
+        if (j['tfliteWeights'] is Map) {
+          final remoteW = Map<String, dynamic>.from(j['tfliteWeights'] as Map);
+          final remoteSamples = (remoteW['samples'] as num?)?.toInt() ?? 0;
+          int localSamples = 0;
+          try {
+            final rawLocal = prefs.getString('tflite_coach_weights');
+            if (rawLocal != null && rawLocal.isNotEmpty) {
+              localSamples =
+                  ((jsonDecode(rawLocal) as Map)['samples'] as num?)?.toInt() ??
+                  0;
+            }
+          } catch (_) {}
+          if (remoteSamples > localSamples) {
+            await prefs.setString('tflite_coach_weights', jsonEncode(remoteW));
+          }
+        }
       }
     } else if (getRes.statusCode != 404) {
       throw Exception('GitHub GET (${getRes.statusCode}): ${_ghErr(getBody)}');
@@ -137,6 +154,16 @@ Future<GitHubSyncResult> syncWithGitHub({
 
     var compressedBytes = 0;
     if (push) {
+      Map<String, dynamic>? localTfliteWeights;
+      try {
+        final rawW = prefs.getString('tflite_coach_weights');
+        if (rawW != null && rawW.isNotEmpty) {
+          localTfliteWeights = Map<String, dynamic>.from(
+            jsonDecode(rawW) as Map,
+          );
+        }
+      } catch (_) {}
+
       final payload = jsonEncode({
         'app': 'StrideFree',
         'v': 2,
@@ -144,6 +171,7 @@ Future<GitHubSyncResult> syncWithGitHub({
         'settings': localSettings,
         'programs': mergedPrograms.map((p) => p.toJson()).toList(),
         'sessions': mergedSessions.map((s) => s.toJson()).toList(),
+        if (localTfliteWeights != null) 'tfliteWeights': localTfliteWeights,
       });
       final gz = gzip.encode(utf8.encode(payload));
       compressedBytes = gz.length;

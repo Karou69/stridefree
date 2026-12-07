@@ -12,6 +12,8 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 
 import 'ai_generator.dart';
 import 'background.dart';
+import 'tflite_coach.dart';
+import 'device_manager.dart';
 import 'devices.dart';
 import 'github_sync.dart';
 import 'hr_processor.dart';
@@ -61,6 +63,14 @@ class SettingsStore extends ChangeNotifier {
   String aiApiKey = prefs.getString('aiKey') ?? '';
   String aiModel = prefs.getString('aiModel') ?? '';
   String aiBaseUrl = prefs.getString('aiUrl') ?? '';
+
+  bool useTfLiteCoach = prefs.getBool('tfliteCoach') ?? false;
+
+  void setTfLiteCoach(bool v) {
+    useTfLiteCoach = v;
+    prefs.setBool('tfliteCoach', v);
+    notifyListeners();
+  }
 
   String ghRepo = prefs.getString('ghRepo') ?? '';
   String ghToken = prefs.getString('ghToken') ?? '';
@@ -992,7 +1002,7 @@ enum RunState { idle, countdown, running, paused }
 const _kActiveWorkout = 'activeWorkout';
 
 class WorkoutController extends ChangeNotifier {
-  final DeviceManager dev;
+  final BleDeviceManager dev;
   final SettingsStore settings;
   final HistoryStore history;
   final ProgramStore? programs;
@@ -1057,6 +1067,7 @@ class WorkoutController extends ChangeNotifier {
   bool aiCoachBusy = false;
   bool aiCoachOffline = false;
   final List<String> aiCoachLog = [];
+  TfLiteCoach? _tfliteCoach;
   int _nextAiCheckAt = 0;
   bool _aiCheckInFlight = false;
   String? _userManualNote;
@@ -1275,6 +1286,7 @@ class WorkoutController extends ChangeNotifier {
     _lastDataAt = _startTime;
     state = RunState.running;
     dev.keepAlive = true;
+    dev.setTrainingState(true);
 
     final minS = t.minSpeed;
     _commandedSpeed = speed.clamp(minS, t.maxSpeed);
@@ -1462,9 +1474,24 @@ class WorkoutController extends ChangeNotifier {
   bool get stepsEstimated => !_usingDeviceSteps;
 
   void _tick(int seq) {
-    if (seq != _runSeq || state != RunState.running) return;
+    if (seq != _runSeq || _disposed) return;
 
+    // Automatyczne wznowienie po ponownym połączeniu z bieżnią
+    if (state == RunState.paused &&
+        pausedByDisconnect &&
+        dev.treadmill != null &&
+        !dev.reconnecting) {
+      unawaited(resumeFromApp());
+      return;
+    }
+
+    if (state != RunState.running) return;
+
+    // Jeśli bieżnia chwilowo niedostępna, ale trwa reconnect – nie pauzuj od razu
     if (dev.treadmill == null) {
+      if (dev.reconnecting) {
+        return;
+      }
       if (_pendingGap > 0) _creditGap(_pendingGap.clamp(0, 3600).toDouble());
       _pauseClock();
       state = RunState.paused;
@@ -1541,6 +1568,26 @@ class WorkoutController extends ChangeNotifier {
     if (h != null && h > 0) {
       _hrSum += h * dt;
       _hrWeight += dt;
+    if (!isAiSupervised &&
+        _tfliteCoach != null &&
+        elapsed > 0 &&
+        elapsed % 30 == 0 &&
+        v >= 0.5) {
+      _tfliteCoach!.learn(
+        currentSpeed: v,
+        defaultCruise: 8.5,
+        hr: h,
+        hrTrendBpmPerMin: 0,
+        maxHr: settings.maxHr,
+        targetHrCeiling: (settings.maxHr * 0.85).round(),
+        elapsedSec: elapsed,
+        targetDurationSec: 1800,
+        presetIndex: 0,
+        supportsIncline: dev.treadmill?.supportsIncline ?? false,
+        manualIncline: settings.manualInclineEnabled,
+        targetSpeedDelta: (v - 8.5).clamp(-2.0, 2.0),
+      );
+    }
       if (h > _maxHr) _maxHr = h;
       if (elapsed - _hrTrendAt >= 30) {
         if (_hrSamplePrev != null) {
@@ -1748,7 +1795,7 @@ class WorkoutController extends ChangeNotifier {
           avgHr: avgHrVal,
           hrTrendBpmPerMin: _hrTrendBpmPerMin,
           maxHr: settings.maxHr,
-          targetHrCeiling: ceilHr,
+          targetHrCeiling: ceilHr ?? (settings.maxHr * 0.85).round(),
           userRequest: req,
           coachPreference: _userManualNote,
           lastDecisionSummary: '$aiCoachMode@${targetSpeed.toStringAsFixed(1)}',
@@ -1759,6 +1806,10 @@ class WorkoutController extends ChangeNotifier {
         usedOffline = true;
       }
     }
+    if (settings.useTfLiteCoach && _tfliteCoach == null) {
+      _tfliteCoach = await TfLiteCoach.load();
+    }
+
     decision ??= localCoachDecision(
       preset: goal.aiPreset ?? AiCoachPreset.endurance,
       targetDurationSec: targetSec,
@@ -1774,11 +1825,30 @@ class WorkoutController extends ChangeNotifier {
       targetHrCeiling: ceilHr,
       isApiOffline: usedOffline,
       userRequest: req,
+      tfliteCoach: _tfliteCoach,
+      useTfLiteCoach: settings.useTfLiteCoach,
     );
 
     _aiCheckInFlight = false;
     aiCoachBusy = false;
     if (seq != _runSeq || state != RunState.running || _disposed) return;
+
+    if (!usedOffline && _tfliteCoach != null) {
+      _tfliteCoach!.learn(
+        currentSpeed: targetSpeed,
+        defaultCruise: 8.5,
+        hr: curHr,
+        hrTrendBpmPerMin: 0,
+        maxHr: settings.maxHr,
+        targetHrCeiling: ceilHr ?? (settings.maxHr * 0.85).round(),
+        elapsedSec: elapsed,
+        targetDurationSec: targetSec,
+        presetIndex: (goal.aiPreset ?? AiCoachPreset.endurance).index,
+        supportsIncline: supportsInc,
+        manualIncline: settings.manualInclineEnabled,
+        targetSpeedDelta: (decision.targetSpeed - targetSpeed).clamp(-2.0, 2.0),
+      );
+    }
 
     aiCoachMode = decision.mode;
     aiCoachMessage = decision.message;
@@ -2033,6 +2103,7 @@ class WorkoutController extends ChangeNotifier {
     _pauseClock();
     state = RunState.paused;
     _stopProgressTimer();
+    dev.setTrainingState(false);
     pausedByDisconnect = false;
     pausedByHardware = false;
     pausedBySafetyKey = false;
@@ -2089,6 +2160,7 @@ class WorkoutController extends ChangeNotifier {
     _lastDeviceElapsed = null;
     _resumeClock();
     state = RunState.running;
+    dev.setTrainingState(true);
     _waitingResumeRamp = true;
     _resumeWaitUntil = DateTime.now().add(const Duration(milliseconds: 6000));
     _commandedSpeed = t.minSpeed;
@@ -2149,10 +2221,35 @@ class WorkoutController extends ChangeNotifier {
     _dataSub?.cancel();
     _dataSub = null;
     dev.keepAlive = false;
+    dev.setTrainingState(false);
 
     final t = dev.treadmill;
     final wasAi = isAiSupervised;
     final snap = elapsed >= 20 ? _snapshot(copyLists: true) : null;
+    if (snap != null) {
+      unawaited(
+        (_tfliteCoach != null
+                ? Future.value(_tfliteCoach!)
+                : TfLiteCoach.load().then((c) => _tfliteCoach = c))
+            .then((coach) {
+              coach.learn(
+                currentSpeed: snap.avgSpeed,
+                defaultCruise: 8.5,
+                hr: snap.avgHr,
+                hrTrendBpmPerMin: 0,
+                maxHr: settings.maxHr,
+                targetHrCeiling: (settings.maxHr * 0.85).round(),
+                elapsedSec: snap.durationSec,
+                targetDurationSec:
+                    snap.durationSec > 0 ? snap.durationSec : 1800,
+                presetIndex: 0,
+                supportsIncline: t?.supportsIncline ?? false,
+                manualIncline: settings.manualInclineEnabled,
+                targetSpeedDelta: (snap.avgSpeed - 8.5).clamp(-2.0, 2.0),
+              );
+            }),
+      );
+    }
 
     state = RunState.idle;
     program = null;

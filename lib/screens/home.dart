@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../l10n.dart';
+import '../device_manager.dart';
 import '../models.dart';
 import '../ranking.dart';
 import '../state.dart';
@@ -40,8 +41,8 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final connected = context.select<DeviceManager, bool>((d) => d.connected);
-    final error = context.select<DeviceManager, String?>((d) => d.error);
+    final connected = context.select<BleDeviceManager, bool>((d) => d.connected);
+    final error = context.select<BleDeviceManager, String?>((d) => d.error);
     final maxHr = context.select<SettingsStore, int>((s) => s.maxHr);
     final hasAiKey = context.select<SettingsStore, bool>(
       (s) => s.aiApiKey.trim().isNotEmpty,
@@ -713,7 +714,7 @@ class _DeviceCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final dev = context.watch<DeviceManager>();
+    final dev = context.watch<BleDeviceManager>();
     final showHr = context.select<SettingsStore, bool>((s) => s.showHeartRate);
     final speedCalibration = context.select<SettingsStore, double>(
       (s) => s.speedCalibration,

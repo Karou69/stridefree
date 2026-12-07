@@ -339,6 +339,25 @@ class SettingsScreen extends StatelessWidget {
               ),
             ],
             const SizedBox(height: 6),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: Text(
+                tx(
+                  'TFLite Coach (lokalna sieć neuronowa)',
+                  'TFLite Coach (local neural net)',
+                ),
+              ),
+              subtitle: Text(
+                tx(
+                  'Używaj wbudowanej sieci TFLite zamiast sztywnych reguł (wymaga coach_model.tflite)',
+                  'Use built-in TFLite network instead of hard rules (requires coach_model.tflite)',
+                ),
+                style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
+              ),
+              value: s.useTfLiteCoach,
+              onChanged: (v) => s.setTfLiteCoach(v),
+            ),
+            const SizedBox(height: 6),
             Text(
               tx(
                 'Klucz zapisywany jest wyłącznie na tym urządzeniu (oraz w ręcznej kopii zapasowej .json). Darmowy klucz wygenerujesz w Google AI Studio (aistudio.google.com).',

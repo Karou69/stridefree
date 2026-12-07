@@ -8,6 +8,12 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+// Exclude duplicate TensorFlow Lite variants to avoid namespace conflicts
+configurations.all {
+    exclude(group = "org.tensorflow", module = "tensorflow-lite-gpu")
+    exclude(group = "org.tensorflow", module = "tensorflow-lite-api")
+}
+
 configure<ApplicationExtension> {
     namespace = "com.stridefree.stride_free"
     compileSdk = flutter.compileSdkVersion
@@ -20,7 +26,7 @@ configure<ApplicationExtension> {
 
     defaultConfig {
         applicationId = "com.candykimy.stridefree"
-        minSdk = flutter.minSdkVersion
+        minSdk = 26
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
@@ -69,6 +75,11 @@ configure<ApplicationExtension> {
                 "/META-INF/{AL2.0,LGPL2.1}",
                 "META-INF/*.kotlin_module"
             )
+        }
+        // Resolve TensorFlow Lite namespace conflict (tflite_flutter)
+        jniLibs {
+            pickFirsts.add("lib/*/libtensorflowlite.so")
+            pickFirsts.add("lib/*/libtensorflowlite_gpu_jni.so")
         }
     }
 }
