@@ -5,6 +5,7 @@ import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 
+import 'app_logger.dart';
 import 'fitshow.dart';
 import 'l10n.dart';
 import 'models.dart';
@@ -607,11 +608,15 @@ class FtmsTreadmill extends Treadmill {
         return;
       }
       try {
+        AppLogger.log(
+          'FTMS_TX',
+          'write ${bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join(' ')} (withoutResp=$_cpWithoutResponse)',
+        );
         await cp
             .write(bytes, withoutResponse: _cpWithoutResponse)
             .timeout(const Duration(seconds: 4));
       } catch (e) {
-        debugPrint('FTMS write error: $e');
+        AppLogger.log('FTMS_ERR', 'FTMS write error: $e');
       }
     });
     return _writeLock;
@@ -619,6 +624,7 @@ class FtmsTreadmill extends Treadmill {
 
   @override
   Future<void> start() async {
+    AppLogger.log('FTMS', 'start() called (wasPaused=$_wasPaused)');
     _stopRetryTimer?.cancel();
     _stopping = false;
     _paused = false;
@@ -669,6 +675,7 @@ class FtmsTreadmill extends Treadmill {
 
   @override
   Future<void> pause() {
+    AppLogger.log('FTMS', 'pause() called');
     _stopRetryTimer?.cancel();
     _startSeq++;
     _stopping = false;

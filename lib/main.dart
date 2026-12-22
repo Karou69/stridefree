@@ -1,8 +1,11 @@
+import 'dart:ui';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'app_logger.dart';
 import 'l10n.dart';
 import 'models.dart';
 import 'screens/history.dart';
@@ -14,6 +17,15 @@ import 'state.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  AppLogger.log('APP', 'Starting StrideFree');
+  FlutterError.onError = (details) {
+    AppLogger.log('FLUTTER_ERROR', '${details.exceptionAsString()}\n${details.stack ?? ''}');
+    FlutterError.presentError(details);
+  };
+  PlatformDispatcher.instance.onError = (error, stack) {
+    AppLogger.log('PLATFORM_ERROR', '$error\n$stack');
+    return false;
+  };
   SystemChrome.setSystemUIOverlayStyle(
     const SystemUiOverlayStyle(
       statusBarColor: Colors.transparent,

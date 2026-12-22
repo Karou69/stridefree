@@ -456,27 +456,36 @@ class _AiCoachSetupCard extends StatelessWidget {
               ),
             ],
             const SizedBox(height: 8),
-            Row(
-              children: [
-                Text(
-                  tx('Czas:', 'Duration:'),
-                  style: TextStyle(fontSize: 13, color: cs.onSurfaceVariant),
-                ),
-                Expanded(
-                  child: Slider(
-                    min: 15,
-                    max: 90,
-                    divisions: 15,
-                    value: durationMin.clamp(15, 90),
-                    onChanged: onDurationChanged,
-                  ),
-                ),
-                Text(
-                  '${durationMin.round()} min',
-                  style: const TextStyle(fontWeight: FontWeight.w700),
-                ),
-              ],
+            SwitchListTile(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              title: Text(tx('Bez limitu czasu', 'No time limit')),
+              value: durationMin <= 0,
+              onChanged: (unlimited) =>
+                  onDurationChanged(unlimited ? 0 : 30),
             ),
+            if (durationMin > 0)
+              Row(
+                children: [
+                  Text(
+                    tx('Czas:', 'Duration:'),
+                    style: TextStyle(fontSize: 13, color: cs.onSurfaceVariant),
+                  ),
+                  Expanded(
+                    child: Slider(
+                      min: 15,
+                      max: 90,
+                      divisions: 15,
+                      value: durationMin.clamp(15, 90),
+                      onChanged: onDurationChanged,
+                    ),
+                  ),
+                  Text(
+                    '${durationMin.round()} min',
+                    style: const TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                ],
+              ),
             SwitchListTile(
               dense: true,
               contentPadding: EdgeInsets.zero,

@@ -1,8 +1,13 @@
 // Profil i ustawienia (zwijana sekcja rankingu, zsynchronizowane pola, AI, chmura GitHub).
+import 'dart:convert';
+
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../ai_generator.dart';
+import '../app_logger.dart';
 import '../devices.dart';
 import '../l10n.dart';
 import '../ranking.dart';
@@ -520,6 +525,21 @@ class SettingsScreen extends StatelessWidget {
               onChanged: (v) => s.setFitShow(prefer: v),
             ),
           ]),
+          _Section(tx('Diagnostyka', 'Diagnostics'), [
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.bug_report_outlined),
+              title: Text(tx('Logi debugowania', 'Debug logs')),
+              subtitle: Text(
+                AppLogger.instance.logFilePath,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+              trailing: const Icon(Icons.open_in_new),
+              onTap: () => _showDebugLogDialog(context),
+            ),
+          ]),
           _Section(tx('O aplikacji', 'About'), [
             Text(
               tx(
@@ -532,6 +552,68 @@ class SettingsScreen extends StatelessWidget {
             ),
           ]),
         ],
+      ),
+    );
+  }
+
+  Future<void> _showDebugLogDialog(BuildContext context) async {
+    var content = await AppLogger.instance.readAll();
+    if (!context.mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setStateDialog) => AlertDialog(
+          title: Text(tx('Logi debugowania', 'Debug logs')),
+          content: SizedBox(
+            width: double.maxFinite,
+            height: 360,
+            child: SingleChildScrollView(
+              reverse: true,
+              child: SelectableText(
+                content.isEmpty
+                    ? tx('(brak logów)', '(no logs yet)')
+                    : content,
+                style: const TextStyle(fontFamily: 'monospace', fontSize: 11),
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () async {
+                await AppLogger.instance.clear();
+                setStateDialog(() => content = '');
+              },
+              child: Text(tx('Wyczyść', 'Clear')),
+            ),
+            TextButton(
+              onPressed: () async {
+                await Clipboard.setData(ClipboardData(text: content));
+                if (ctx.mounted) {
+                  ScaffoldMessenger.of(ctx).showSnackBar(
+                    SnackBar(
+                      content: Text(tx('Skopiowano logi', 'Logs copied')),
+                    ),
+                  );
+                }
+              },
+              child: Text(tx('Kopiuj', 'Copy')),
+            ),
+            FilledButton.tonal(
+              onPressed: () async {
+                await FilePicker.saveFile(
+                  dialogTitle: tx('Zapisz logi', 'Save logs'),
+                  fileName: 'stridefree_debug.log',
+                  bytes: utf8.encode(content),
+                );
+              },
+              child: Text(tx('Zapisz plik', 'Save file')),
+            ),
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: Text(tx('Zamknij', 'Close')),
+            ),
+          ],
+        ),
       ),
     );
   }

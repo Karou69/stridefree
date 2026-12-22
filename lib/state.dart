@@ -1148,8 +1148,9 @@ class WorkoutController extends ChangeNotifier {
     }
     return switch (goal.type) {
       GoalType.none || GoalType.hrZone => null,
-      GoalType.time ||
-      GoalType.aiCoach => (elapsed / (goal.value * 60)).clamp(0, 1),
+      GoalType.time => (elapsed / (goal.value * 60)).clamp(0, 1),
+      GoalType.aiCoach =>
+        goal.value > 0 ? (elapsed / (goal.value * 60)).clamp(0, 1) : null,
       GoalType.distance => (distanceM / 1000 / goal.value).clamp(0, 1),
       GoalType.calories => (kcal / goal.value).clamp(0, 1),
     };
@@ -1765,7 +1766,7 @@ class WorkoutController extends ChangeNotifier {
     final supportsInc = t?.supportsIncline ?? false;
     final maxInc = t?.maxIncline ?? 12.0;
     final avgHrVal = _hrWeight > 0 ? (_hrSum / _hrWeight).round() : null;
-    final targetSec = (goal.value * 60).round();
+    final targetSec = goal.value > 0 ? (goal.value * 60).round() : 0;
     final curHr = hr;
     final ceilHr = goal.value2?.round();
     final req = _userAiRequest;

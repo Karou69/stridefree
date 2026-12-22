@@ -836,7 +836,7 @@ AiSupervisionDecision localCoachDecision({
     );
   }
 
-  if (remaining <= 180 && targetDurationSec >= 600) {
+  if (targetDurationSec > 0 && remaining <= 180 && targetDurationSec >= 600) {
     final spd = clampSpd(remaining <= 60 ? 3.5 : 4.5);
     return AiSupervisionDecision(
       targetSpeed: spd,
