@@ -10,8 +10,8 @@ class AppLogger {
 
   static final AppLogger instance = AppLogger._();
 
-  static const int _maxFileBytes = 1024 * 1024; // 1 MB
-  static const int _trimKeepBytes = 512 * 1024; // 512 KB
+  static const int _maxFileBytes = 5 * 1024 * 1024; // 5 MB
+  static const int _trimKeepBytes = 2560 * 1024; // 2.5 MB
   static const int _maxMemoryLines = 500;
 
   final ListQueue<String> _memoryLines = ListQueue<String>(_maxMemoryLines);

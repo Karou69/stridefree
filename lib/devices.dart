@@ -463,6 +463,10 @@ class FtmsTreadmill extends Treadmill {
     if (_disposed || v.isEmpty || _data.isClosed) return;
     final op = v[0];
     final isAppEcho = _appStatusEchoGuard.consume(op);
+    AppLogger.log(
+      'FTMS_STATUS',
+      'rx ${v.map((b) => b.toRadixString(16).padLeft(2, '0')).join(' ')} (echo=$isAppEcho stopping=$_stopping recovering=$_recoveringStart started=$_startedOnce)',
+    );
     final statusData = parseFtmsMachineStatus(op);
     if (statusData == null) return;
 
@@ -569,6 +573,10 @@ class FtmsTreadmill extends Treadmill {
     if (_disposed || v.length < 3 || v[0] != 0x80) return;
     final op = v[1];
     final res = v[2];
+    AppLogger.log(
+      'FTMS_CP_RX',
+      'op=0x${op.toRadixString(16)} res=0x${res.toRadixString(16)}',
+    );
     final waiter = _controlResponseWaiters.remove(op);
     if (waiter != null && !waiter.isCompleted) waiter.complete(res);
     if (res == 0x01) return;
