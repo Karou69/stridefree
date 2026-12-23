@@ -202,7 +202,7 @@ class Goal {
     GoalType.hrZone =>
       '${value.round()}–${(value2 ?? value + 15).round()} bpm',
     GoalType.aiCoach =>
-      'AI: ${aiCoachPresetLabel(aiPreset ?? AiCoachPreset.endurance)} · ${value.round()} min',
+      'AI: ${aiCoachPresetLabel(aiPreset ?? AiCoachPreset.endurance)} · ${value > 0 ? '${value.round()} min' : '∞'}',
   };
 }
 

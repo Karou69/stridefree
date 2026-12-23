@@ -1667,7 +1667,7 @@ class WorkoutController extends ChangeNotifier {
     } else if (goal.type == GoalType.hrZone) {
       _stepHrAutoPace(h);
     } else if (goal.type == GoalType.aiCoach) {
-      if (elapsed >= goal.value * 60) {
+      if (goal.value > 0 && elapsed >= goal.value * 60) {
         finish();
         return;
       }
