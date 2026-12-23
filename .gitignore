@@ -49,3 +49,12 @@ app.*.map.json
 
 # Python
 __pycache__/
+
+# Local temp logs / build artifacts
+build_*.txt
+analyze_*.txt
+pubget_*.txt
+clean_out.txt
+fa.txt
+final_build.txt
+flutter_*.log
