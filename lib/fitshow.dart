@@ -53,18 +53,21 @@ Uint8List fsFrame(List<int> payload) {
   return out;
 }
 
-List<int>? fsUnframe(List<int> data) {
-  final len = data.length;
-  if (len < 4 || data[0] != 0x02 || data[len - 1] != 0x03) return null;
+List<int>? fsUnframe(List<int> data, [int start = 0, int? end]) {
+  final endExclusive = end ?? data.length;
+  final len = endExclusive - start;
+  if (len < 4 || data[start] != 0x02 || data[endExclusive - 1] != 0x03) {
+    return null;
+  }
   final payloadLen = len - 3;
-  final payload = Uint8List(payloadLen);
+  final payload = List<int>.filled(payloadLen, 0, growable: false);
   var x = 0;
   for (var i = 0; i < payloadLen; i++) {
-    final b = data[i + 1];
+    final b = data[start + 1 + i];
     payload[i] = b;
     x ^= b;
   }
-  return x == data[len - 2] ? payload : null;
+  return x == data[endExclusive - 2] ? payload : null;
 }
 
 class FitShowStatus {
@@ -313,7 +316,7 @@ class FitShowTreadmill extends Treadmill {
         final endIdx = _rxBuffer.indexOf(0x03, searchFrom);
         if (endIdx == -1 || endIdx - startIdx + 1 > 48) break;
 
-        final payload = fsUnframe(_rxBuffer.sublist(startIdx, endIdx + 1));
+        final payload = fsUnframe(_rxBuffer, startIdx, endIdx + 1);
         if (payload != null) {
           _onPayload(payload);
           offset = endIdx + 1;

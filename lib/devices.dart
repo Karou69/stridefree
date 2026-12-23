@@ -138,6 +138,9 @@ abstract class Treadmill {
   Future<void> setSpeed(double kmh);
   Future<void> setIncline(double pct);
   Future<void> disconnect();
+
+  /// Releases stream/controller resources. Called by [disconnect] implementations.
+  Future<void> disposeResources() async {}
 }
 
 class _Reader {
@@ -364,36 +367,36 @@ class FtmsTreadmill extends Treadmill {
     if (dataC != null) {
       _subs.add(
         dataC.onValueReceived.listen((v) {
-          if (_data.isClosed) return;
+          if (_data.isClosed || _disposed) return;
           var parsed = parseTreadmillData(v);
           final spd = parsed.speedKmh;
-          if (_waitingForHardwareStart &&
-              !_recoveringStart &&
-              !_startCommandSent &&
-              spd != null &&
-              _lastAwaitingHardwareSpeed != null &&
-              spd > _lastAwaitingHardwareSpeed! + 0.05) {
-            _stopRetryTimer?.cancel();
-            _stopRetryTimer = null;
+
+          if (_waitingForHardwareStart) {
+            if (!_recoveringStart &&
+                !_startCommandSent &&
+                spd != null &&
+                _lastAwaitingHardwareSpeed != null &&
+                spd > _lastAwaitingHardwareSpeed! + 0.05) {
+              _stopRetryTimer?.cancel();
+              _stopRetryTimer = null;
+            }
+            if (!_recoveringStart &&
+                !_startCommandSent &&
+                _resumeDetector.add(
+                  TreadmillData(speedKmh: spd, safetyStop: _merged.safetyStop),
+                )) {
+              _paused = false;
+              _wasPaused = false;
+              _stopping = false;
+              _waitingForHardwareStart = false;
+              _lastAwaitingHardwareSpeed = null;
+              _stopRetryTimer?.cancel();
+              _stopRetryTimer = null;
+              _markStarted();
+            }
+            if (spd != null) _lastAwaitingHardwareSpeed = spd;
           }
-          if (_waitingForHardwareStart &&
-              !_recoveringStart &&
-              !_startCommandSent &&
-              _resumeDetector.add(
-                TreadmillData(speedKmh: spd, safetyStop: _merged.safetyStop),
-              )) {
-            _paused = false;
-            _wasPaused = false;
-            _stopping = false;
-            _waitingForHardwareStart = false;
-            _lastAwaitingHardwareSpeed = null;
-            _stopRetryTimer?.cancel();
-            _stopRetryTimer = null;
-            _markStarted();
-          }
-          if (_waitingForHardwareStart && spd != null) {
-            _lastAwaitingHardwareSpeed = spd;
-          }
+
           if (spd != null && spd >= 0.4 && !_paused && !_stopping) {
             _wasPaused = false;
             if (_startCommandSent) _markStarted();
@@ -410,7 +413,10 @@ class FtmsTreadmill extends Treadmill {
               spd < 0.2) {
             _wasPaused = true;
           }
-          _merged = _merged.merge(parsed);
+
+          final next = _merged.merge(parsed);
+          if (next.sameValuesAs(_merged)) return;
+          _merged = next;
           _data.add(_merged);
         }),
       );
@@ -726,14 +732,16 @@ class FtmsTreadmill extends Treadmill {
 
   @override
   Future<void> setSpeed(double kmh) {
-    if (_stopping || _paused) return Future.value();
+    if (_stopping || _paused || _recoveringStart) return Future.value();
     final v = (kmh.clamp(minSpeed, maxSpeed) * 100).round();
     return _write([0x02, v & 0xFF, (v >> 8) & 0xFF]);
   }
 
   @override
   Future<void> setIncline(double pct) {
-    if (!supportsIncline || _stopping || _paused) return Future.value();
+    if (!supportsIncline || _stopping || _paused || _recoveringStart) {
+      return Future.value();
+    }
     var v = (pct.clamp(minIncline, maxIncline) * 10).round();
     if (v < 0) v += 0x10000;
     return _write([0x03, v & 0xFF, (v >> 8) & 0xFF]);
@@ -761,6 +769,11 @@ class FtmsTreadmill extends Treadmill {
     try {
       await device.disconnect();
     } catch (_) {}
+    await disposeResources();
+  }
+
+  @override
+  Future<void> disposeResources() async {
     if (!_conn.isClosed) {
       _conn.add(false);
       await _conn.close();
@@ -843,9 +856,15 @@ class SimulatedTreadmill extends Treadmill {
 
   @override
   Future<void> disconnect() async {
+    if (_disposed) return;
     _disposed = true;
     _timer?.cancel();
     _timer = null;
+    await disposeResources();
+  }
+
+  @override
+  Future<void> disposeResources() async {
     if (!_conn.isClosed) {
       _conn.add(false);
       await _conn.close();

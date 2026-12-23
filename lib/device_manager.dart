@@ -1,80 +1,93 @@
-// Zarządza urządzeniami Bluetooth: bieżnią FTMS/FitShow/Demo oraz czujnikiem tętna.
-// Dodaje automatyczne ponowne łączenie (auto-reconnect) gdy połączenie w treningu urwą się.
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 
 import 'devices.dart';
+import 'l10n.dart';
+import 'hr_processor.dart';
 import 'models.dart';
 import 'state.dart';
 
+String _formatBleErr(Object e) {
+  if (e is TimeoutException) {
+    return tx(
+      'Przekroczono czas połączenia z urządzeniem.',
+      'Device connection timed out.',
+    );
+  }
+  final raw = switch (e) {
+    PlatformException(:final message, :final code) =>
+      (message != null && message.isNotEmpty) ? message : code,
+    _ => e.toString().replaceFirst(RegExp(r'^Exception:\s*'), ''),
+  };
+  final lower = raw.toLowerCase();
+  if (lower.contains('turned off') || lower.contains('adapter is off')) {
+    return tx('Bluetooth jest wyłączony.', 'Bluetooth is turned off.');
+  }
+  if (lower.contains('permission')) {
+    return tx(
+      'Brak uprawnień Bluetooth lub lokalizacji.',
+      'Missing Bluetooth or location permissions.',
+    );
+  }
+  if (lower.contains('timeout') || lower.contains('timed out')) {
+    return tx(
+      'Przekroczono czas połączenia z urządzeniem.',
+      'Device connection timed out.',
+    );
+  }
+  return tx(
+    'Błąd połączenia Bluetooth: $raw',
+    'Bluetooth connection error: $raw',
+  );
+}
+
 class BleDeviceManager extends ChangeNotifier {
-  Treadmill? _treadmill;
-  HeartRateMonitor? _hrm;
+  Treadmill? treadmill;
+  HeartRateMonitor? hrm;
+  TreadmillData last = const TreadmillData();
+  int? strapHr;
+  int? hrmBattery;
+  String? error;
+  bool busy = false;
+  bool keepAlive = false;
+  bool reconnecting = false;
+
   final _dataCtrl = StreamController<TreadmillData>.broadcast();
   final _connCtrl = StreamController<bool>.broadcast();
-  final List<StreamSubscription> _subs = [];
 
-  bool _reconnecting = false;
-  bool _busy = false;
-  String? _error;
-  int? _lastHr;
-  bool keepAlive = false;
+  StreamSubscription<TreadmillData>? _dataSub;
+  StreamSubscription<bool>? _connSub;
+  StreamSubscription<HeartRateSample>? _hrSampleSub;
+  StreamSubscription<int?>? _hrBatterySub;
+  StreamSubscription<bool>? _hrConnSub;
+
+  bool _disposed = false;
+  bool _training = false;
+  bool _reconnectInFlight = false;
   Timer? _reconnectTimer;
   int _reconnectAttempts = 0;
   static const int _maxReconnectAttempts = 10;
   static const Duration _reconnectDelay = Duration(seconds: 3);
 
-  BluetoothDevice? _pendingDevice;
+  BluetoothDevice? _reconnectDevice;
   int _age = 30;
   double _weightKg = 75;
   bool _fitshowMiles = false;
   bool _preferFitShow = false;
 
-  Treadmill? get treadmill => _treadmill;
-  HeartRateMonitor? get hrm => _hrm;
-  bool get connected => _treadmill != null && !_reconnecting;
-  bool get reconnecting => _reconnecting;
-  bool get busy => _busy || _reconnecting;
-  String? get error => _error;
-  int? get strapHr => _lastHr;
-  int? get hrmBattery => _hrm?.batteryPct;
-  int? get heartRate => _lastHr ?? _treadmillData?.heartRate;
+  final _hrProcessor = HrProcessor();
 
-  Future<void> disconnectTreadmill() async {
-    await disconnect();
-  }
-
-  Future<void> connectTreadmill(
-    BluetoothDevice device, [
-    SettingsStore? settings,
-  ]) async {
-    if (settings != null) {
-      configure(
-        age: settings.age,
-        weightKg: settings.weightKg,
-        fitshowMiles: settings.fitshowMiles,
-        preferFitShow: settings.preferFitShow,
-      );
-    }
-    await connect(device);
-  }
-
-  Future<void> connectDemo() async {
-    _stopReconnect();
-    _error = null;
-    _attachTreadmill(SimulatedTreadmill());
-    _connCtrl.add(true);
-    notifyListeners();
-  }
-
-  TreadmillData get last =>
-      _treadmillData ?? const TreadmillData();
-  TreadmillData? _treadmillData;
-
+  bool get connected => treadmill != null && !reconnecting;
+  int? get heartRate => strapHr ?? last.heartRate;
   Stream<TreadmillData> get data => _dataCtrl.stream;
   Stream<bool> get connection => _connCtrl.stream;
+
+  void _notify() {
+    if (!_disposed) notifyListeners();
+  }
 
   void configure({
     required int age,
@@ -88,144 +101,286 @@ class BleDeviceManager extends ChangeNotifier {
     _preferFitShow = preferFitShow;
   }
 
-  Future<bool> connect(BluetoothDevice device) async {
-    _stopReconnect();
-    _pendingDevice = device;
-    _busy = true;
-    _error = null;
-    notifyListeners();
-    try {
-      final t = await connectAnyTreadmill(
+  Future<void> connectDemo() => _attach(() async => SimulatedTreadmill());
+
+  Future<void> connectTreadmill(
+    BluetoothDevice device, [
+    SettingsStore? settings,
+  ]) async {
+    if (settings != null) {
+      configure(
+        age: settings.age,
+        weightKg: settings.weightKg,
+        fitshowMiles: settings.fitshowMiles,
+        preferFitShow: settings.preferFitShow,
+      );
+    }
+    await _attach(
+      () => connectAnyTreadmill(
         device,
         age: _age,
         weightKg: _weightKg,
         fitshowMiles: _fitshowMiles,
         preferFitShow: _preferFitShow,
-      );
-      _attachTreadmill(t);
-      _reconnectAttempts = 0;
-      _connCtrl.add(true);
-      notifyListeners();
-      return true;
-    } catch (e) {
-      debugPrint('DeviceManager connect error: $e');
-      _error = e.toString();
-      _connCtrl.add(false);
-      notifyListeners();
-      return false;
-    } finally {
-      _busy = false;
-      _pendingDevice = null;
-      notifyListeners();
-    }
+      ),
+      device: device,
+    );
   }
 
-  void _attachTreadmill(Treadmill t) {
-    _detachTreadmill();
-    _treadmill = t;
-
-    _subs.add(t.data.listen((d) {
-      _treadmillData = d;
-      if (!_dataCtrl.isClosed) _dataCtrl.add(d);
-    }));
-
-    _subs.add(t.connection.listen((connected) {
-      if (!_connCtrl.isClosed) _connCtrl.add(connected);
-      if (!connected && keepAlive && _training) {
-        _scheduleReconnect();
+  Future<bool> _attach(
+    Future<Treadmill> Function() make, {
+    BluetoothDevice? device,
+    bool silent = false,
+  }) async {
+    if (_disposed) return false;
+    _stopReconnect();
+    if (!silent) {
+      busy = true;
+      error = null;
+      _notify();
+    }
+    var ok = false;
+    try {
+      await _clearTreadmill(disconnectDevice: true);
+      if (_disposed) return false;
+      final t = await make();
+      if (_disposed) {
+        await t.disconnect();
+        return false;
       }
-    }));
-  }
+      treadmill = t;
+      _reconnectDevice = t.isDemo ? null : device;
+      _reconnectAttempts = 0;
+      last = const TreadmillData();
 
-  void _detachTreadmill() {
-    for (final s in _subs) {
-      s.cancel();
+      _dataSub = t.data.listen((d) {
+        if (_disposed) return;
+        final changed = !d.sameValuesAs(last);
+        last = d;
+        if (!_dataCtrl.isClosed) _dataCtrl.add(d);
+        if (changed) _notify();
+      });
+
+      _connSub = t.connection.listen((isConnected) {
+        if (_disposed) return;
+        if (!_connCtrl.isClosed) _connCtrl.add(isConnected);
+        if (!isConnected && treadmill == t) {
+          final shouldReconnect = keepAlive && _training && _reconnectDevice != null;
+          unawaited(_handleTreadmillDisconnected(t, shouldReconnect: shouldReconnect));
+        }
+      });
+
+      if (!_connCtrl.isClosed) _connCtrl.add(true);
+      ok = true;
+    } catch (e) {
+      if (!silent) error = _formatBleErr(e);
+      if (!_connCtrl.isClosed) _connCtrl.add(false);
+    } finally {
+      if (!silent) busy = false;
+      _notify();
     }
-    _subs.clear();
-    _treadmill?.disconnect();
-    _treadmill = null;
+    return ok;
   }
 
-  void setTrainingState(bool running) {
-    _training = running;
+  Future<void> _handleTreadmillDisconnected(
+    Treadmill t, {
+    required bool shouldReconnect,
+  }) async {
+    if (_disposed || treadmill != t) return;
+    await _clearTreadmill(disconnectDevice: false);
+    if (shouldReconnect) {
+      _scheduleReconnect();
+    } else {
+      error ??= tx(
+        'Utracono połączenie z bieżnią.',
+        'Treadmill connection lost.',
+      );
+      _notify();
+    }
   }
-  bool _training = false;
 
   void _scheduleReconnect() {
-    if (_reconnecting || !keepAlive || !_training) return;
-    if (_reconnectAttempts >= _maxReconnectAttempts) {
-      debugPrint('DeviceManager: max reconnect attempts reached');
-      _connCtrl.add(false);
-      notifyListeners();
+    if (_disposed || reconnecting || !keepAlive || !_training || _reconnectDevice == null) {
       return;
     }
-    _reconnecting = true;
-    _reconnectAttempts++;
-    notifyListeners();
+    reconnecting = true;
+    error = tx(
+      'Połączenie zerwane, ponowne łączenie…',
+      'Connection lost, reconnecting…',
+    );
+    _reconnectAttempts = 0;
+    _notify();
 
+    _reconnectTimer?.cancel();
     _reconnectTimer = Timer.periodic(_reconnectDelay, (_) async {
-      if (!_reconnecting || !keepAlive || !_training) {
+      if (_disposed || !reconnecting || !keepAlive || !_training) {
         _stopReconnect();
         return;
       }
-      if (_pendingDevice == null) {
+      if (_reconnectAttempts >= _maxReconnectAttempts) {
+        _stopReconnect();
+        error = tx(
+          'Nie udało się ponownie połączyć z bieżnią.',
+          'Could not reconnect to the treadmill.',
+        );
+        _notify();
+        return;
+      }
+      if (_reconnectInFlight) return;
+      final device = _reconnectDevice;
+      if (device == null) {
         _stopReconnect();
         return;
       }
-      debugPrint('DeviceManager: reconnect attempt $_reconnectAttempts');
-      final ok = await connect(_pendingDevice!);
-      if (ok) {
-        _stopReconnect();
-        _connCtrl.add(true);
-        notifyListeners();
+      _reconnectInFlight = true;
+      _reconnectAttempts++;
+      try {
+        final ok = await _attach(
+          () => connectAnyTreadmill(
+            device,
+            age: _age,
+            weightKg: _weightKg,
+            fitshowMiles: _fitshowMiles,
+            preferFitShow: _preferFitShow,
+          ),
+          device: device,
+          silent: true,
+        );
+        if (ok && !_disposed) {
+          _stopReconnect();
+          error = null;
+          _notify();
+        }
+      } finally {
+        _reconnectInFlight = false;
       }
     });
   }
 
   void _stopReconnect() {
-    _reconnecting = false;
     _reconnectTimer?.cancel();
     _reconnectTimer = null;
-    notifyListeners();
+    _reconnectInFlight = false;
+    if (reconnecting) {
+      reconnecting = false;
+    }
   }
 
-  Future<void> disconnect() async {
+  Future<void> _clearTreadmill({required bool disconnectDevice}) async {
+    await _dataSub?.cancel();
+    await _connSub?.cancel();
+    _dataSub = null;
+    _connSub = null;
+    final t = treadmill;
+    treadmill = null;
+    last = const TreadmillData();
+    if (disconnectDevice && t != null) {
+      await t.disconnect();
+    }
+  }
+
+  Future<void> disconnectTreadmill() async {
     _stopReconnect();
     keepAlive = false;
     _training = false;
-    _detachTreadmill();
-    if (_hrm != null) {
-      await _hrm!.disconnect();
-      _hrm = null;
-    }
-    _connCtrl.add(false);
-    notifyListeners();
+    _reconnectDevice = null;
+    await _clearTreadmill(disconnectDevice: true);
+    if (!_connCtrl.isClosed) _connCtrl.add(false);
+    _notify();
   }
 
-  Future<void> connectHrm(BluetoothDevice device) async {
-    if (_hrm != null) await _hrm!.disconnect();
-    _hrm = await HeartRateMonitor.connect(device);
-    _subs.add(_hrm!.heartRate.listen((bpm) {
-      _lastHr = bpm;
-      notifyListeners();
-    }));
-    notifyListeners();
+  void setTrainingState(bool running) {
+    _training = running;
+    if (!running) {
+      _stopReconnect();
+    }
+  }
+
+  Future<void> connectHrm(BluetoothDevice d) async {
+    if (_disposed) return;
+    busy = true;
+    error = null;
+    _notify();
+    try {
+      await disconnectHrm();
+      if (_disposed) return;
+      _hrProcessor.reset();
+      final m = await HeartRateMonitor.connect(d);
+      if (_disposed) {
+        await m.disconnect();
+        return;
+      }
+      hrm = m;
+      hrmBattery = m.batteryPct;
+      _hrSampleSub = m.samples.listen((sample) {
+        if (_disposed) return;
+        final next = _hrProcessor.process(sample);
+        if (next != strapHr) {
+          strapHr = next;
+          _notify();
+        }
+      });
+      _hrBatterySub = m.battery.listen((b) {
+        if (_disposed) return;
+        if (b != hrmBattery) {
+          hrmBattery = b;
+          _notify();
+        }
+      });
+      _hrConnSub = m.connection.listen((isConnected) {
+        if (_disposed) return;
+        if (!isConnected && hrm == m) {
+          unawaited(disconnectHrm());
+        }
+      });
+    } catch (e) {
+      error = _formatBleErr(e);
+    } finally {
+      busy = false;
+      _notify();
+    }
   }
 
   Future<void> disconnectHrm() async {
-    if (_hrm != null) {
-      await _hrm!.disconnect();
-      _hrm = null;
-    }
-    notifyListeners();
+    final m = hrm;
+    hrm = null;
+    strapHr = null;
+    hrmBattery = null;
+    await _hrSampleSub?.cancel();
+    await _hrBatterySub?.cancel();
+    await _hrConnSub?.cancel();
+    _hrSampleSub = null;
+    _hrBatterySub = null;
+    _hrConnSub = null;
+    _hrProcessor.reset();
+    await m?.disconnect();
+    _notify();
+  }
+
+  Future<void> disconnect() async {
+    await disconnectTreadmill();
+    await disconnectHrm();
   }
 
   @override
   void dispose() {
-    disconnect();
+    _disposed = true;
+    _stopReconnect();
+    _dataSub?.cancel();
+    _connSub?.cancel();
+    _hrSampleSub?.cancel();
+    _hrBatterySub?.cancel();
+    _hrConnSub?.cancel();
     _dataCtrl.close();
     _connCtrl.close();
+    final t = treadmill;
+    treadmill = null;
+    unawaited(t?.disconnect());
+    final m = hrm;
+    hrm = null;
+    unawaited(m?.disconnect());
     super.dispose();
   }
 }
+
 
