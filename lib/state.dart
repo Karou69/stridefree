@@ -6,7 +6,6 @@ import 'dart:isolate';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart' show AppLifecycleListener;
-import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
@@ -16,7 +15,6 @@ import 'tflite_coach.dart';
 import 'device_manager.dart';
 import 'devices.dart';
 import 'github_sync.dart';
-import 'hr_processor.dart';
 import 'l10n.dart';
 import 'models.dart';
 import 'ranking.dart';
@@ -747,260 +745,6 @@ Future<GitHubSyncResult> runCloudSync(
       '${now.day}.${now.month.toString().padLeft(2, '0')} ${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}';
   settings.setGitHub(lastSync: stamp);
   return res;
-}
-
-// ---------------------------------------------------------------------------
-String _formatBleErr(Object e) {
-  if (e is TimeoutException) {
-    return tx(
-      'Przekroczono czas połączenia z urządzeniem.',
-      'Device connection timed out.',
-    );
-  }
-  final raw = switch (e) {
-    PlatformException(:final message, :final code) =>
-      (message != null && message.isNotEmpty) ? message : code,
-    _ => e.toString().replaceFirst(RegExp(r'^Exception:\s*'), ''),
-  };
-  final lower = raw.toLowerCase();
-  if (lower.contains('turned off') || lower.contains('adapter is off')) {
-    return tx('Bluetooth jest wyłączony.', 'Bluetooth is turned off.');
-  }
-  if (lower.contains('permission')) {
-    return tx(
-      'Brak uprawnień Bluetooth lub lokalizacji.',
-      'Missing Bluetooth or location permissions.',
-    );
-  }
-  if (lower.contains('timeout') || lower.contains('timed out')) {
-    return tx(
-      'Przekroczono czas połączenia z urządzeniem.',
-      'Device connection timed out.',
-    );
-  }
-  return tx(
-    'Błąd połączenia Bluetooth: $raw',
-    'Bluetooth connection error: $raw',
-  );
-}
-
-// ---------------------------------------------------------------------------
-class DeviceManager extends ChangeNotifier {
-  Treadmill? treadmill;
-  HeartRateMonitor? hrm;
-  TreadmillData last = const TreadmillData();
-  int? strapHr;
-  int? hrmBattery;
-  String? error;
-  bool busy = false;
-
-  bool keepAlive = false;
-  bool reconnecting = false;
-  bool _disposed = false;
-  Future<Treadmill> Function()? _lastMake;
-  BluetoothDevice? _lastDevice;
-
-  final _hrProcessor = HrProcessor();
-  final _dataCtrl = StreamController<TreadmillData>.broadcast();
-  Stream<TreadmillData> get data => _dataCtrl.stream;
-
-  StreamSubscription? _dataSub, _connSub, _hrSub, _batSub, _hrConnSub;
-
-  void _notify() {
-    if (!_disposed) notifyListeners();
-  }
-
-  bool get connected => treadmill != null;
-  int? get heartRate => strapHr ?? last.heartRate;
-
-  Future<void> connectDemo() => _attach(() async => SimulatedTreadmill());
-
-  Future<void> connectTreadmill(BluetoothDevice d, SettingsStore s) => _attach(
-    () => connectAnyTreadmill(
-      d,
-      age: s.age,
-      weightKg: s.weightKg,
-      fitshowMiles: s.fitshowMiles,
-      preferFitShow: s.preferFitShow,
-    ),
-    device: d,
-  );
-
-  Future<bool> _attach(
-    Future<Treadmill> Function() make, {
-    BluetoothDevice? device,
-    bool silent = false,
-  }) async {
-    if (_disposed) return false;
-    if (!silent) {
-      busy = true;
-      error = null;
-      _notify();
-    }
-    var ok = false;
-    try {
-      await disconnectTreadmill();
-      if (_disposed) return false;
-      final t = await make();
-      if (_disposed) {
-        await t.disconnect();
-        return false;
-      }
-      treadmill = t;
-      _lastMake = t.isDemo ? null : make;
-      _lastDevice = t.isDemo ? null : device;
-      _dataSub = t.data.listen((d) {
-        if (_disposed) return;
-        final changed = !d.sameValuesAs(last);
-        last = d;
-        if (!_dataCtrl.isClosed) _dataCtrl.add(d);
-        if (changed) _notify();
-      });
-      _connSub = t.connection.listen((connected) {
-        if (_disposed) return;
-        if (!connected && treadmill == t) {
-          _clearTreadmill();
-          if (keepAlive && _lastMake != null) {
-            _reconnectLoop();
-          } else {
-            error = tx(
-              'Utracono połączenie z bieżnią.',
-              'Treadmill connection lost.',
-            );
-            _notify();
-          }
-        }
-      });
-      ok = true;
-    } catch (e) {
-      if (!silent) error = _formatBleErr(e);
-    }
-    if (!silent) busy = false;
-    _notify();
-    return ok;
-  }
-
-  Future<void> _reconnectLoop() async {
-    if (reconnecting || _disposed) return;
-    reconnecting = true;
-    error = tx(
-      'Połączenie zerwane, ponowne łączenie…',
-      'Connection lost, reconnecting…',
-    );
-    _notify();
-    final make = _lastMake!;
-    final dev = _lastDevice;
-    for (
-      var i = 0;
-      i < 24 && keepAlive && treadmill == null && !_disposed;
-      i++
-    ) {
-      await Future.delayed(const Duration(seconds: 5));
-      if (_disposed || !keepAlive || treadmill != null) break;
-      if (i >= 2 && i.isEven && dev != null && !FlutterBluePlus.isScanningNow) {
-        try {
-          await FlutterBluePlus.startScan(timeout: const Duration(seconds: 3));
-          await Future.delayed(const Duration(seconds: 3));
-          if (FlutterBluePlus.isScanningNow) await FlutterBluePlus.stopScan();
-        } catch (_) {}
-      }
-      if (_disposed || !keepAlive || treadmill != null) break;
-      if (await _attach(make, device: dev, silent: true)) break;
-    }
-    reconnecting = false;
-    error = treadmill == null
-        ? tx(
-            'Nie udało się ponownie połączyć z bieżnią.',
-            'Could not reconnect to the treadmill.',
-          )
-        : null;
-    _notify();
-  }
-
-  void _clearTreadmill() {
-    _dataSub?.cancel();
-    _connSub?.cancel();
-    _dataSub = _connSub = null;
-    treadmill = null;
-    last = const TreadmillData();
-    _notify();
-  }
-
-  Future<void> disconnectTreadmill() async {
-    final t = treadmill;
-    _clearTreadmill();
-    await t?.disconnect();
-  }
-
-  Future<void> connectHrm(BluetoothDevice d) async {
-    if (_disposed) return;
-    busy = true;
-    error = null;
-    _notify();
-    try {
-      await disconnectHrm();
-      if (_disposed) return;
-      _hrProcessor.reset();
-      final m = await HeartRateMonitor.connect(d);
-      if (_disposed) {
-        await m.disconnect();
-        return;
-      }
-      hrm = m;
-      hrmBattery = m.batteryPct;
-      _hrSub = m.samples.listen((sample) {
-        if (_disposed) return;
-        final next = _hrProcessor.process(sample);
-        if (next != strapHr) {
-          strapHr = next;
-          _notify();
-        }
-      });
-      _batSub = m.battery.listen((b) {
-        if (_disposed) return;
-        if (b != hrmBattery) {
-          hrmBattery = b;
-          _notify();
-        }
-      });
-      _hrConnSub = m.connection.listen((connected) {
-        if (_disposed) return;
-        if (!connected && hrm == m) {
-          unawaited(disconnectHrm());
-        }
-      });
-    } catch (e) {
-      error = _formatBleErr(e);
-    }
-    busy = false;
-    _notify();
-  }
-
-  Future<void> disconnectHrm() async {
-    final m = hrm;
-    hrm = null;
-    strapHr = null;
-    hrmBattery = null;
-    await _hrSub?.cancel();
-    await _batSub?.cancel();
-    await _hrConnSub?.cancel();
-    _hrSub = _batSub = _hrConnSub = null;
-    _hrProcessor.reset();
-    await m?.disconnect();
-    _notify();
-  }
-
-  @override
-  void dispose() {
-    _disposed = true;
-    _dataSub?.cancel();
-    _connSub?.cancel();
-    _hrSub?.cancel();
-    _batSub?.cancel();
-    _hrConnSub?.cancel();
-    _dataCtrl.close();
-    super.dispose();
-  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1947,7 +1691,9 @@ class WorkoutController extends ChangeNotifier {
       minSpeed: t.minSpeed,
       maxSpeed: t.maxSpeed,
     );
-    if ((commandSpeed - _lastSentSpeed).abs() >= 0.09) {
+    // Larger threshold reduces FTMS beep spam on treadmills that beep per speed command.
+    if ((commandSpeed - _lastSentSpeed).abs() >= 0.45 ||
+        (next - goalSpd).abs() < 0.01) {
       _lastSentSpeed = commandSpeed;
       unawaited(t.setSpeed(commandSpeed));
     }

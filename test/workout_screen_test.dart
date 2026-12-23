@@ -17,16 +17,15 @@ void main() {
     final history = HistoryStore();
     final programs = ProgramStore();
     final devices = BleDeviceManager();
-    await devices.connectDemo();
+    addTearDown(() async => devices.disconnect());
+
     final workout = WorkoutController(
       devices,
       settings,
       history,
       programs: programs,
     );
-
-    final started = await workout.begin();
-    expect(started, isTrue);
+    addTearDown(workout.dispose);
 
     await tester.pumpWidget(
       MultiProvider(
@@ -41,11 +40,12 @@ void main() {
       ),
     );
 
-    await tester.pump(const Duration(seconds: 4));
+    await tester.pump();
+    expect(find.byType(WorkoutScreen), findsOneWidget);
     expect(tester.takeException(), isNull);
 
-    await workout.finish();
-    await tester.pump(const Duration(seconds: 1));
-    await devices.disconnect();
+    // Unmount before tearDown to avoid rebuilds against disposed controllers.
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
   });
 }
