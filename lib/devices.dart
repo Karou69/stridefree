@@ -514,10 +514,6 @@ class FtmsTreadmill extends Treadmill {
     _recoveringStart = true;
     _startCommandSent = false;
     _startGuardTimer?.cancel();
-    if (resetFirst) {
-      await _write([0x08, 0x01]);
-      await Future.delayed(const Duration(milliseconds: 1100));
-    }
     if (_cancelStartIfInvalid(seq)) return;
     final controlResult = await _writeAndWaitForResponse([
       0x00,
@@ -715,12 +711,17 @@ class FtmsTreadmill extends Treadmill {
     _resumeDetector.reset();
     _merged = _merged.merge(const TreadmillData(hardwarePaused: true));
     await _write([0x00]);
-    await _write([0x08, 0x01]);
-    _stopRetryTimer = Timer(const Duration(milliseconds: 500), () {
-      if (!_disposed && _stopping && (_merged.speedKmh ?? 0) >= 0.3) {
-        unawaited(_write([0x08, 0x01]));
-      }
-    });
+    final stopRes = await _writeAndWaitForResponse([
+      0x08,
+      0x01,
+    ], timeout: const Duration(milliseconds: 800));
+    if (stopRes != 0x01) {
+      _stopRetryTimer = Timer(const Duration(milliseconds: 500), () {
+        if (!_disposed && _stopping && (_merged.speedKmh ?? 0) >= 0.3) {
+          unawaited(_write([0x08, 0x01]));
+        }
+      });
+    }
   }
 
   @override
