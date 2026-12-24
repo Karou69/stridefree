@@ -137,12 +137,40 @@ alignas(16) constexpr float kTwoPi = 6.283185307179586f;
 alignas(16) constexpr float kInvTwoPi = 1.0f / kTwoPi;
 alignas(16) constexpr float kPi = 3.141592653589793f;
 
+constexpr int kCoachIn = 16;
+constexpr int kCoachHidden1 = 24;
+constexpr int kCoachHidden2 = 12;
+constexpr int kCoachOut = 7;
+// BEGIN GENERATED COACH WEIGHTS
+constexpr int kCoachWeightsReady = 0;
+alignas(16) constexpr float kCoachW1[kCoachHidden1][kCoachIn] = {};
+alignas(16) constexpr float kCoachB1[kCoachHidden1] = {};
+alignas(16) constexpr float kCoachW2[kCoachHidden2][kCoachHidden1] = {};
+alignas(16) constexpr float kCoachB2[kCoachHidden2] = {};
+alignas(16) constexpr float kCoachW3[kCoachOut][kCoachHidden2] = {};
+alignas(16) constexpr float kCoachB3[kCoachOut] = {};
+// END GENERATED COACH WEIGHTS
+
 inline SharedTelemetryBlock* block(void* p) {
   return static_cast<SharedTelemetryBlock*>(p);
 }
 
 inline float clampf(float v, float lo, float hi) {
   return v < lo ? lo : (v > hi ? hi : v);
+}
+
+inline float dot4_aligned(const float* x, const float* w, int n) {
+#if defined(STRIDE_NEON)
+  float32x4_t acc = vdupq_n_f32(0.0f);
+  for (int i = 0; i < n; i += 4) {
+    acc = vfmaq_f32(acc, vld1q_f32(x + i), vld1q_f32(w + i));
+  }
+  return vaddvq_f32(acc);
+#else
+  float acc = 0.0f;
+  for (int i = 0; i < n; ++i) acc += x[i] * w[i];
+  return acc;
+#endif
 }
 
 #if defined(STRIDE_NEON)
@@ -275,6 +303,28 @@ STRIDE_API void stride_core_mlp(void* p, const float* in6, float* out2) {
   auto* b = block(p);
   b->f[F_MLP_HR_PRED] = out2[0];
   b->f[F_MLP_COACH_SPEED] = out2[1];
+}
+
+STRIDE_API int32_t stride_core_coach_available() {
+  return kCoachWeightsReady;
+}
+
+// 16->24->12->7 trained coach MLP; all scratch storage stays on the stack.
+STRIDE_API void stride_core_coach(const float* in16, float* out7) {
+  if (in16 == nullptr || out7 == nullptr) return;
+  alignas(16) float h1[kCoachHidden1];
+  alignas(16) float h2[kCoachHidden2];
+  for (int j = 0; j < kCoachHidden1; ++j) {
+    const float value = dot4_aligned(in16, kCoachW1[j], kCoachIn) + kCoachB1[j];
+    h1[j] = value > 0.0f ? value : 0.0f;
+  }
+  for (int j = 0; j < kCoachHidden2; ++j) {
+    const float value = dot4_aligned(h1, kCoachW2[j], kCoachHidden1) + kCoachB2[j];
+    h2[j] = value > 0.0f ? value : 0.0f;
+  }
+  for (int j = 0; j < kCoachOut; ++j) {
+    out7[j] = dot4_aligned(h2, kCoachW3[j], kCoachHidden2) + kCoachB3[j];
+  }
 }
 
 // Stack-based, allocation-free bytecode VM for training rules & goals.

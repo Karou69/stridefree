@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:tflite_flutter/tflite_flutter.dart';
 
+import 'native_core.dart';
 import 'state.dart' show prefs;
 
 /// Wbudowana wielowarstwowa sieć neuronowa (MLP 16 -> 32 -> 16 -> 7)
@@ -40,6 +41,8 @@ class TfLiteCoach {
   final List<double> _outScratch = List<double>.filled(_outputLen, 0.0);
   final List<double> _dh1Scratch = List<double>.filled(_h1Len, 0.0);
   final List<double> _dh2Scratch = List<double>.filled(_h2Len, 0.0);
+  final Float32List _nativeInput = Float32List(_inputLen);
+  final Float32List _nativeOutput = Float32List(_outputLen);
   late final List<List<double>> _tfliteInput = [_features];
   late final List<List<double>> _tfliteOutput = [
     List<double>.filled(_outputLen, 0.0),
@@ -184,10 +187,25 @@ class TfLiteCoach {
       manualIncline: manualIncline,
     );
 
-    final (_, _, out) = _forward(features);
+    final nativeCore = NativeCore.instance;
+    late final List<double> out;
+    var usedNative = false;
+    if (nativeCore.hasTrainedCoach) {
+      for (int i = 0; i < _inputLen; ++i) {
+        _nativeInput[i] = features[i];
+      }
+      if (nativeCore.coach(_nativeInput, _nativeOutput)) {
+        out = _nativeOutput;
+        usedNative = true;
+      } else {
+        out = _forward(features).$3;
+      }
+    } else {
+      out = _forward(features).$3;
+    }
     double delta = out[0].clamp(-2.0, 2.0);
 
-    if (_interpreter != null) {
+    if (!usedNative && _interpreter != null) {
       try {
         _interpreter.run(_tfliteInput, _tfliteOutput);
         delta = ((delta + _tfliteOutput[0][0]) * 0.5).clamp(-2.0, 2.0);
@@ -221,6 +239,7 @@ class TfLiteCoach {
     required bool manualIncline,
     required double targetSpeedDelta,
   }) {
+    if (NativeCore.instance.hasTrainedCoach) return;
     final x = _buildFeatures(
       currentSpeed: currentSpeed,
       defaultCruise: defaultCruise,

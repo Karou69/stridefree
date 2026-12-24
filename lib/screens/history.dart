@@ -1,6 +1,6 @@
 // Historia, statystyki, porady trenera AI dla okresów (30 dni / rok / wybrany okres), ranking i szczegóły sesji.
 import 'package:fl_chart/fl_chart.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../ai_generator.dart';

@@ -1,7 +1,7 @@
 // Ranking biegowy i wyścig na żywo w stylu FitShow (z odświeżaniem w czasie rzeczywistym w LiveRankingDetail).
 import 'dart:math' as math;
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import 'l10n.dart';
 import 'models.dart';
