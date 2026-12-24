@@ -19,6 +19,13 @@ jobs:
           flutter-version: '3.50.1'
           channel: 'stable'
           cache: true
+      - name: Install Android NDK and CMake for native core
+        run: |
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER="$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          fi
+          yes | "$SDKMANAGER" --install "ndk;28.2.13676358" "cmake;3.22.1"
       - run: flutter pub get
       - run: flutter analyze --no-fatal-infos
       - run: flutter test --timeout 15s

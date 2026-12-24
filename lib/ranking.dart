@@ -1,11 +1,11 @@
 // Ranking biegowy i wyścig na żywo w stylu FitShow (z odświeżaniem w czasie rzeczywistym w LiveRankingDetail).
-import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
 import 'l10n.dart';
 import 'models.dart';
+import 'native_core.dart';
 
 enum RaceDifficulty { auto, casual, moderate, fast, elite, ghostsOnly }
 
@@ -118,10 +118,13 @@ class LiveRaceEngine {
     ('Mia B.', '🇳🇴'),
   ];
 
+  final NativeCore _core = NativeCore.instance;
   bool active = false;
   List<RaceRunner> _runners = [];
   List<RaceRunner> _standings = [];
   RaceRunner? _user;
+  int _nativeCount = 0;
+  final List<RaceRunner?> _ghostBySlot = List<RaceRunner?>.filled(50, null);
 
   int lastPlaceDelta = 0;
   bool justOvertook = false;
@@ -274,6 +277,19 @@ class LiveRaceEngine {
     }
 
     _runners = runners;
+    _ghostBySlot.fillRange(0, _ghostBySlot.length, null);
+    _nativeCount = 0;
+    final f = _core.telemetry.f;
+    for (var i = 1; i < runners.length && _nativeCount < 50; i++) {
+      final r = runners[i];
+      final slot = _nativeCount++;
+      _core.raceSetRunner(slot, r.baseSpeedKmh, r._phase, r._amp, r.isGhost);
+      if (r._ghostSamples case final samples? when samples.isNotEmpty) {
+        _ghostBySlot[slot] = r;
+      }
+      f[FSlot.runnerDist + slot] = r.distanceM;
+      f[FSlot.runnerSpeed + slot] = r.baseSpeedKmh;
+    }
     _sortStandings(initial: true);
     active = true;
     revision++;
@@ -290,21 +306,35 @@ class LiveRaceEngine {
     _user!.distanceM = userDistanceM;
     _user!.currentSpeedKmh = userSpeedKmh;
 
-    for (final r in _runners) {
-      if (r.isUser) continue;
-      final samples = r._ghostSamples;
-      final double spd;
-      if (samples != null && samples.isNotEmpty) {
-        final idx = elapsedSec ~/ 5;
-        final raw = idx < samples.length ? samples[idx] : r.baseSpeedKmh;
-        spd = raw > 0.5 ? raw : r.baseSpeedKmh;
-      } else {
-        spd =
-            (r.baseSpeedKmh + math.sin(elapsedSec * 0.045 + r._phase) * r._amp)
-                .clamp(2.5, 24.0);
-      }
-      r.currentSpeedKmh = spd;
-      r.distanceM += spd / 3.6 * dt;
+    // Duchy z zapisanymi próbkami: nadpisujemy slot przed krokiem NEON,
+    // by ranking SIMD uwzględniał ich rzeczywistą prędkość.
+    final f = _core.telemetry.f;
+    for (var slot = 0; slot < _nativeCount; slot++) {
+      final ghost = _ghostBySlot[slot];
+      if (ghost == null) continue;
+      final samples = ghost._ghostSamples;
+      final idx = elapsedSec ~/ 5;
+      final raw = samples != null && idx < samples.length
+          ? samples[idx]
+          : ghost.baseSpeedKmh;
+      final spd = raw > 0.5 ? raw : ghost.baseSpeedKmh;
+      f[FSlot.runnerSpeed + slot] = spd;
+      f[FSlot.runnerDist + slot] += spd / 3.6 * dt;
+    }
+
+    _core.raceStep(
+      dt,
+      elapsedSec,
+      _nativeCount,
+      userDistanceM,
+      userSpeedKmh,
+    );
+
+    for (var i = 1; i < _runners.length && i - 1 < _nativeCount; i++) {
+      final slot = i - 1;
+      final r = _runners[i];
+      r.currentSpeedKmh = f[FSlot.runnerSpeed + slot];
+      r.distanceM = f[FSlot.runnerDist + slot];
     }
 
     _sortStandings(elapsedSec: elapsedSec);
@@ -315,16 +345,17 @@ class LiveRaceEngine {
     for (final r in _runners) {
       r.prevPlace = r.place;
     }
-    _standings = List<RaceRunner>.of(_runners)
-      ..sort((a, b) {
-        final cmp = b.distanceM.compareTo(a.distanceM);
-        if (cmp != 0) return cmp;
-        final speedCmp = b.currentSpeedKmh.compareTo(a.currentSpeedKmh);
-        if (speedCmp != 0) return speedCmp;
-        final baseSpeedCmp = b.baseSpeedKmh.compareTo(a.baseSpeedKmh);
-        if (baseSpeedCmp != 0) return baseSpeedCmp;
-        return a.id.compareTo(b.id);
-      });
+    _standings.clear();
+    _standings.addAll(_runners);
+    _standings.sort((a, b) {
+      final cmp = b.distanceM.compareTo(a.distanceM);
+      if (cmp != 0) return cmp;
+      final speedCmp = b.currentSpeedKmh.compareTo(a.currentSpeedKmh);
+      if (speedCmp != 0) return speedCmp;
+      final baseSpeedCmp = b.baseSpeedKmh.compareTo(a.baseSpeedKmh);
+      if (baseSpeedCmp != 0) return baseSpeedCmp;
+      return a.id.compareTo(b.id);
+    });
     for (var i = 0; i < _standings.length; i++) {
       _standings[i].place = i + 1;
       if (initial) _standings[i].prevPlace = i + 1;
@@ -770,7 +801,7 @@ class LiveRankingBar extends StatelessWidget {
   }
 }
 
-class LiveRankingDetail extends StatefulWidget {
+class LiveRankingDetail extends StatelessWidget {
   final LiveRaceEngine race;
   final bool compact;
   const LiveRankingDetail({
@@ -780,36 +811,18 @@ class LiveRankingDetail extends StatefulWidget {
   });
 
   @override
-  State<LiveRankingDetail> createState() => _LiveRankingDetailState();
-}
-
-class _LiveRankingDetailState extends State<LiveRankingDetail> {
-  Timer? _ticker;
-  int _lastRevision = -1;
-
-  @override
-  void initState() {
-    super.initState();
-    _lastRevision = widget.race.revision;
-    // Odświeża widok tabeli na żywo tylko wtedy, gdy zmienił się stan wyścigu
-    _ticker = Timer.periodic(const Duration(milliseconds: 500), (_) {
-      if (!mounted || !widget.race.active) return;
-      if (_lastRevision != widget.race.revision) {
-        setState(() => _lastRevision = widget.race.revision);
-      }
-    });
-  }
-
-  @override
-  void dispose() {
-    _ticker?.cancel();
-    super.dispose();
-  }
-
-  @override
   Widget build(BuildContext context) {
+    return RepaintBoundary(
+      child: ValueListenableBuilder<int>(
+        valueListenable: NativeCore.instance.pulse,
+        builder: (context, _, _) => _buildDetail(context),
+      ),
+    );
+  }
+
+  Widget _buildDetail(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    final list = widget.race.standings;
+    final list = race.standings;
     if (list.isEmpty) {
       return Text(
         tx('Ranking na żywo nie jest aktywny.', 'Live ranking is not active.'),
@@ -817,17 +830,17 @@ class _LiveRankingDetailState extends State<LiveRankingDetail> {
       );
     }
 
-    final userIdx = (widget.race.userPlace - 1).clamp(0, list.length - 1);
+    final userIdx = (race.userPlace - 1).clamp(0, list.length - 1);
     final userDist = list[userIdx].distanceM;
     final leaderDist = list.first.distanceM;
     final spanM = (leaderDist - list.last.distanceM).clamp(20.0, 50000.0);
 
-    final radius = widget.compact ? 1 : 2;
+    final radius = compact ? 1 : 2;
     final shownIndices = <int>{0};
     for (var i = userIdx - radius; i <= userIdx + radius; i++) {
       if (i >= 0 && i < list.length) shownIndices.add(i);
     }
-    if (widget.compact && shownIndices.length < 4 && list.length >= 4) {
+    if (compact && shownIndices.length < 4 && list.length >= 4) {
       if (userIdx == list.length - 1 && userIdx - 2 >= 0) {
         shownIndices.add(userIdx - 2);
       } else if (userIdx == 0 && 2 < list.length) {
@@ -845,27 +858,27 @@ class _LiveRankingDetailState extends State<LiveRankingDetail> {
           children: [
             Text(
               tx(
-                'Miejsce ${widget.race.userPlace} z ${widget.race.totalRunners}',
-                'Place ${widget.race.userPlace} of ${widget.race.totalRunners}',
+                'Miejsce ${race.userPlace} z ${race.totalRunners}',
+                'Place ${race.userPlace} of ${race.totalRunners}',
               ),
               style: TextStyle(
-                fontSize: widget.compact ? 15 : 18,
+                fontSize: compact ? 15 : 18,
                 fontWeight: FontWeight.w800,
               ),
             ),
             Text(
-              'Top ${(100 - widget.race.percentile).round().clamp(1, 100)}%',
+              'Top ${(100 - race.percentile).round().clamp(1, 100)}%',
               style: TextStyle(
-                fontSize: widget.compact ? 12 : 13,
+                fontSize: compact ? 12 : 13,
                 fontWeight: FontWeight.w700,
                 color: cs.primary,
               ),
             ),
           ],
         ),
-        SizedBox(height: widget.compact ? 4 : 8),
+        SizedBox(height: compact ? 4 : 8),
         SizedBox(
-          height: widget.compact ? 16 : 22,
+          height: compact ? 16 : 22,
           child: LayoutBuilder(
             builder: (context, c) {
               final w = c.maxWidth - 14;
@@ -921,7 +934,7 @@ class _LiveRankingDetailState extends State<LiveRankingDetail> {
             },
           ),
         ),
-        SizedBox(height: widget.compact ? 4 : 8),
+        SizedBox(height: compact ? 4 : 8),
         for (var k = 0; k < sortedIndices.length; k++) ...[
           if (k > 0 && sortedIndices[k] - sortedIndices[k - 1] > 1)
             Text(
@@ -937,7 +950,7 @@ class _LiveRankingDetailState extends State<LiveRankingDetail> {
             runner: list[sortedIndices[k]],
             userDistM: userDist,
             cs: cs,
-            compact: widget.compact,
+            compact: compact,
           ),
         ],
       ],
