@@ -185,19 +185,25 @@ class MetricTile extends StatelessWidget {
     this.color,
   });
 
+  /// Dekoracje kafelków są współdzielone poza build() — zero alokacji przy 1-2 Hz.
+  static final Map<(Color, Color, double), BoxDecoration> _decorations = {};
+
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-      decoration: BoxDecoration(
+    final borderColor = color ?? cs.surfaceContainerHighest;
+    final borderWidth = color != null ? 2.0 : 1.0;
+    final decoration = _decorations.putIfAbsent(
+      (cs.surfaceContainerLow, borderColor, borderWidth),
+      () => BoxDecoration(
         color: cs.surfaceContainerLow,
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(
-          color: color ?? cs.surfaceContainerHighest,
-          width: color != null ? 2 : 1,
-        ),
+        border: Border.all(color: borderColor, width: borderWidth),
       ),
+    );
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: decoration,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisAlignment: MainAxisAlignment.center,

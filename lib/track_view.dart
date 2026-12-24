@@ -1,6 +1,7 @@
 // Rozwijane panele szczegółów metryk (tor 400 m, ranking na żywo, spalone kalorie, tempo, kroki, wznios, tętno).
 import 'dart:math' as math;
-import 'dart:ui' show PathMetric;
+import 'dart:typed_data';
+import 'dart:ui' show PathMetric, PointMode;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -674,6 +675,7 @@ class _Track400ViewState extends State<Track400View> {
 
 class _TrackGeometry {
   static const double trackWidth = 22.0;
+  static const int polylineSamples = 128;
 
   Size? size;
   double pad = 0;
@@ -685,6 +687,12 @@ class _TrackGeometry {
   late Path trackPath;
   late PathMetric metric;
   List<(Offset, Offset)> ticks = const [];
+
+  /// Prealokowane buforowanie geometrii toru i aktywnego odcinka (zero alokacji w paint()).
+  final Float32List trackPoints =
+      Float32List((polylineSamples + 1) * 2);
+  final Float32List activePoints =
+      Float32List((polylineSamples + 1) * 2);
 
   Color? cachedColor;
   late Paint glowPaint;
@@ -699,12 +707,14 @@ class _TrackGeometry {
       ..color = accent.withValues(alpha: 0.28)
       ..style = PaintingStyle.stroke
       ..strokeWidth = trackWidth + 4
-      ..strokeCap = StrokeCap.round;
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
     activePaint = Paint()
       ..color = accent
       ..style = PaintingStyle.stroke
       ..strokeWidth = trackWidth - 4
-      ..strokeCap = StrokeCap.round;
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
     haloPaint = Paint()..color = accent.withValues(alpha: 0.35);
     dotPaint = Paint()..color = accent;
   }
@@ -757,6 +767,11 @@ class _TrackGeometry {
 
     metric = trackPath.computeMetrics().first;
     totalLen = metric.length;
+    for (var i = 0; i <= polylineSamples; i++) {
+      final t = metric.getTangentForOffset(totalLen * i / polylineSamples);
+      trackPoints[i * 2] = t?.position.dx ?? startX;
+      trackPoints[i * 2 + 1] = t?.position.dy ?? pad;
+    }
     ticks = [
       for (final q in const [0.25, 0.50, 0.75])
         if (metric.getTangentForOffset(totalLen * q) case final t?)
@@ -816,9 +831,19 @@ class _TrackPainter extends CustomPainter {
 
     final activeLen = geo.totalLen * progress;
     if (activeLen > 0.5) {
-      final activePath = geo.metric.extractPath(0, activeLen);
-      canvas.drawPath(activePath, geo.glowPaint);
-      canvas.drawPath(activePath, geo.activePaint);
+      // Wypełniamy prealokowany Float32List bez alokacji Path / list.
+      const n = _TrackGeometry.polylineSamples;
+      final count = (progress * n).ceil().clamp(1, n);
+      final end = count * 2;
+      geo.activePoints.setRange(0, end, geo.trackPoints);
+      final ex = geo.trackPoints[end - 2];
+      final ey = geo.trackPoints[end - 1];
+      for (var i = end; i < geo.activePoints.length; i += 2) {
+        geo.activePoints[i] = ex;
+        geo.activePoints[i + 1] = ey;
+      }
+      canvas.drawRawPoints(PointMode.polygon, geo.activePoints, geo.glowPaint);
+      canvas.drawRawPoints(PointMode.polygon, geo.activePoints, geo.activePaint);
     }
 
     for (final (a, b) in geo.ticks) {

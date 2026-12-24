@@ -1,11 +1,9 @@
-import 'dart:io' show Platform;
-
 import 'package:flutter/foundation.dart';
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 
 import 'l10n.dart';
 
-final bool _isAndroid = !kIsWeb && Platform.isAndroid;
+final bool _isAndroid = defaultTargetPlatform == TargetPlatform.android;
 
 class WorkoutBackground {
   static bool _initialized = false;

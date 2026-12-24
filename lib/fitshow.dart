@@ -139,6 +139,10 @@ class FitShowTreadmill extends Treadmill {
   bool _wasPaused = false;
   bool _stopping = false;
 
+  TreadmillData? _pendingData;
+  Timer? _batchTimer;
+  static const Duration _batchWindow = Duration(milliseconds: 40);
+
   FitShowTreadmill._(this.device, this.speedFactor);
 
   @override
@@ -205,6 +209,9 @@ class FitShowTreadmill extends Treadmill {
         if (s == BluetoothConnectionState.disconnected) {
           _pollTimer?.cancel();
           _stopRetryTimer?.cancel();
+          _batchTimer?.cancel();
+          _batchTimer = null;
+          _pendingData = null;
           _startSeq++;
           _queue.clear();
           _rxBuffer.clear();
@@ -394,20 +401,32 @@ class FitShowTreadmill extends Treadmill {
       hwPaused = true;
     }
 
-    if (!_data.isClosed) {
-      _data.add(
-        TreadmillData(
-          speedKmh: st.speedKmh,
-          inclinePct: st.incline,
-          kcal: st.kcal > 0 ? st.kcal : null,
-          heartRate: st.heartRate > 0 ? st.heartRate : null,
-          elapsedS: st.elapsedS,
-          steps: st.steps > 0 ? st.steps : null,
-          hardwarePaused: hwPaused,
-          safetyStop: safety,
-        ),
-      );
+    final next = TreadmillData(
+      speedKmh: st.speedKmh,
+      inclinePct: st.incline,
+      kcal: st.kcal > 0 ? st.kcal : null,
+      heartRate: st.heartRate > 0 ? st.heartRate : null,
+      elapsedS: st.elapsedS,
+      steps: st.steps > 0 ? st.steps : null,
+      hardwarePaused: hwPaused,
+      safetyStop: safety,
+    );
+    _pendingData = _pendingData?.merge(next) ?? next;
+    final urgent = hwPaused != null || safety != null;
+    if (urgent) {
+      _batchTimer?.cancel();
+      _batchTimer = null;
+      _flushPending();
+    } else {
+      _batchTimer ??= Timer(_batchWindow, _flushPending);
     }
+  }
+
+  void _flushPending() {
+    _batchTimer = null;
+    final d = _pendingData;
+    _pendingData = null;
+    if (d != null && !_data.isClosed) _data.add(d);
   }
 
   void _sendTarget() {
@@ -502,6 +521,9 @@ class FitShowTreadmill extends Treadmill {
     _pollTimer?.cancel();
     _stopRetryTimer?.cancel();
     _stopRetryTimer = null;
+    _batchTimer?.cancel();
+    _batchTimer = null;
+    _pendingData = null;
     _queue.clear();
     _rxBuffer.clear();
     for (final s in _subs) {
