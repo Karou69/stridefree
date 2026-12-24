@@ -17,7 +17,7 @@ configurations.all {
 configure<ApplicationExtension> {
     namespace = "com.stridefree.stride_free"
     compileSdk = flutter.compileSdkVersion
-    ndkVersion = flutter.ndkVersion
+    ndkVersion = "28.2.13676358"
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -30,6 +30,32 @@ configure<ApplicationExtension> {
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+        ndk {
+            abiFilters += listOf("arm64-v8a")
+        }
+        externalNativeBuild {
+            cmake {
+                // Arch-specific NEON flags are set for arm64-v8a in CMakeLists.txt.
+                cppFlags += listOf(
+                    "-O3",
+                    "-ffast-math",
+                    "-flto",
+                    "-fvisibility=hidden",
+                )
+                arguments += listOf(
+                    "-DANDROID_ARM_NEON=TRUE",
+                    "-DANDROID_STL=c++_static",
+                )
+                targets += "stride_core"
+            }
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
     }
 
     androidResources {

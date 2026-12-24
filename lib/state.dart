@@ -17,6 +17,7 @@ import 'devices.dart';
 import 'github_sync.dart';
 import 'l10n.dart';
 import 'models.dart';
+import 'native_core.dart';
 import 'ranking.dart';
 
 late SharedPreferences prefs;
@@ -851,6 +852,47 @@ class WorkoutController extends ChangeNotifier {
 
   WorkoutSession? lastFinished;
 
+  final NativeCore _core = NativeCore.instance;
+  SharedTelemetry get telemetry => _core.telemetry;
+
+  /// Zapisuje stan w jednym wyrównanym bloku FFI i sygnalizuje tylko rewizję.
+  void _publishTelemetry({
+    required double v,
+    required int? h,
+    required double inclineNow,
+    int flags = 0,
+  }) {
+    final f = _core.telemetry.f;
+    f[FSlot.elapsed] = elapsed.toDouble();
+    f[FSlot.distance] = distanceM;
+    f[FSlot.speed] = v;
+    f[FSlot.incline] = inclineNow;
+    f[FSlot.elevation] = elevationM;
+    f[FSlot.steps] = steps;
+    f[FSlot.maxSpeed] = maxSpeed;
+    f[FSlot.targetSpeed] = targetSpeed;
+    f[FSlot.targetIncline] = targetIncline;
+    f[FSlot.avgHr] = _hrWeight > 0 ? _hrSum / _hrWeight : 0;
+    f[FSlot.hrTrend] = _hrTrendBpmPerMin.toDouble();
+    f[FSlot.progress] = progress ?? 0;
+    if (h != null && h > 0) f[FSlot.hr] = h.toDouble();
+    _core.commit(
+      flags: flags |
+          (state == RunState.running
+              ? RunFlags.running
+              : state == RunState.paused
+              ? RunFlags.paused
+              : state == RunState.countdown
+              ? RunFlags.countdown
+              : 0) |
+          (pausedBySafetyKey ? RunFlags.safetyStop : 0) |
+          (pausedByDisconnect ? RunFlags.disconnect : 0) |
+          (race.active ? RunFlags.raceActive : 0),
+      state: state.index,
+      slow: true,
+    );
+  }
+
   double get speed => (dev.last.speedKmh ?? 0) * settings.speedCalibration;
   double get incline =>
       settings.manualIncline ?? dev.last.inclinePct ?? targetIncline;
@@ -911,7 +953,14 @@ class WorkoutController extends ChangeNotifier {
           : '${tx('Cel', 'Goal')}: ${goal.label}');
 
   void _notify() {
-    if (!_disposed) notifyListeners();
+    if (!_disposed) {
+      _publishTelemetry(
+        v: speed,
+        h: hr,
+        inclineNow: incline,
+      );
+      notifyListeners();
+    }
   }
 
   Future<bool> begin({WorkoutProgram? program, Goal goal = Goal.none}) =>
@@ -1309,40 +1358,46 @@ class WorkoutController extends ChangeNotifier {
       distanceM += v / 3.6 * dt;
       if (incline > 0) elevationM += v / 3.6 * dt * (incline / 100);
     }
-    kcal += _kcalPerSec(v, incline) * dt;
     if (!_usingDeviceSteps && v >= 0.5) {
-      steps +=
-          v /
-          3.6 *
-          dt /
-          strideLengthM(settings.heightCm, v, inclinePct: incline);
+      steps += v / 3.6 * dt / _core.strideLength(settings.heightCm, v, incline);
     }
     if (v > maxSpeed) maxSpeed = v;
     final h = hr;
+    // Filtr HR NEON + pełny krok fizyki/MLP w jednym wywołaniu FFI.
+    if (h != null && h > 0) _core.hrFilter(h);
+    _core.telemetry.setF(FSlot.kcal, kcal);
+    _core.tick(
+      dt,
+      settings.weightKg,
+      settings.heightCm,
+      settings.maxHr.toDouble(),
+      settings.speedCalibration,
+    );
+    kcal = _core.telemetry.f[FSlot.kcal];
     if (dev.hrm != null) _usedExternalBand = true;
     if (h != null && h > 0) {
       _hrSum += h * dt;
       _hrWeight += dt;
-    if (!isAiSupervised &&
-        _tfliteCoach != null &&
-        elapsed > 0 &&
-        elapsed % 30 == 0 &&
-        v >= 0.5) {
-      _tfliteCoach!.learn(
-        currentSpeed: v,
-        defaultCruise: 8.5,
-        hr: h,
-        hrTrendBpmPerMin: 0,
-        maxHr: settings.maxHr,
-        targetHrCeiling: (settings.maxHr * 0.85).round(),
-        elapsedSec: elapsed,
-        targetDurationSec: 1800,
-        presetIndex: 0,
-        supportsIncline: dev.treadmill?.supportsIncline ?? false,
-        manualIncline: settings.manualInclineEnabled,
-        targetSpeedDelta: (v - 8.5).clamp(-2.0, 2.0),
-      );
-    }
+      if (!isAiSupervised &&
+          _tfliteCoach != null &&
+          elapsed > 0 &&
+          elapsed % 30 == 0 &&
+          v >= 0.5) {
+        _tfliteCoach!.learn(
+          currentSpeed: v,
+          defaultCruise: 8.5,
+          hr: h,
+          hrTrendBpmPerMin: 0,
+          maxHr: settings.maxHr,
+          targetHrCeiling: (settings.maxHr * 0.85).round(),
+          elapsedSec: elapsed,
+          targetDurationSec: 1800,
+          presetIndex: 0,
+          supportsIncline: dev.treadmill?.supportsIncline ?? false,
+          manualIncline: settings.manualInclineEnabled,
+          targetSpeedDelta: (v - 8.5).clamp(-2.0, 2.0),
+        );
+      }
       if (h > _maxHr) _maxHr = h;
       if (elapsed - _hrTrendAt >= 30) {
         if (_hrSamplePrev != null) {
@@ -1401,11 +1456,15 @@ class WorkoutController extends ChangeNotifier {
             seg.durationSec > 0) {
           final segStart = idx == 0 ? 0 : _segmentEnds[idx - 1];
           final frac = ((elapsed - segStart) / seg.durationSec).clamp(0.0, 1.0);
-          final desired = seg.speed + (seg.endSpeed! - seg.speed) * frac;
           final (minS, maxS) = _speedBounds(dev.treadmill);
-          targetSpeed = double.parse(
-            desired.clamp(minS, maxS).toStringAsFixed(1),
-          );
+          final f = _core.telemetry.f;
+          f[FSlot.param0] = seg.speed;
+          f[FSlot.param1] = seg.endSpeed!;
+          f[FSlot.param2] = frac;
+          f[FSlot.param3] = maxS;
+          _core.runBytecode(TrainingBytecode.segmentRamp);
+          final desired = f[FSlot.bytecodeSpeed].clamp(minS, maxS);
+          targetSpeed = double.parse(desired.toStringAsFixed(1));
         }
       }
     } else if (goal.type == GoalType.hrZone) {
@@ -1448,6 +1507,7 @@ class WorkoutController extends ChangeNotifier {
     } else {
       _stepSpeed(dt > 0 ? dt : 1.0);
     }
+    _publishTelemetry(v: v, h: h, inclineNow: incline);
     notifyListeners();
   }
 
@@ -1635,16 +1695,17 @@ class WorkoutController extends ChangeNotifier {
 
     final hrMin = goal.value;
     final hrMax = goal.value2 ?? (hrMin + 15);
-    double delta = 0;
-    if (currentHr < hrMin) {
-      final gap = hrMin - currentHr;
-      delta = gap >= 10 ? 0.4 : 0.2;
-    } else if (currentHr > hrMax) {
-      final gap = currentHr - hrMax;
-      delta = gap >= 8 ? -0.5 : -0.3;
-    }
-    if (delta != 0) {
-      unawaited(setSpeed(targetSpeed + delta, fromAutoCtrl: true));
+    final (minS, maxS) = _speedBounds(dev.treadmill);
+    final f = _core.telemetry.f;
+    f[FSlot.hrFiltered] = currentHr.toDouble();
+    f[FSlot.param0] = hrMin.toDouble();
+    f[FSlot.param1] = hrMax.toDouble();
+    f[FSlot.param2] = minS;
+    f[FSlot.param3] = maxS;
+    _core.runBytecode(TrainingBytecode.hrZonePace);
+    final desired = f[FSlot.bytecodeSpeed];
+    if ((desired - targetSpeed).abs() >= 0.05) {
+      unawaited(setSpeed(desired, fromAutoCtrl: true));
     }
   }
 
