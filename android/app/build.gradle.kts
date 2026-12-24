@@ -113,3 +113,7 @@ kotlin {
 flutter {
     source = "../.."
 }
+
+dependencies {
+    implementation("androidx.profileinstaller:profileinstaller:1.4.1")
+}
