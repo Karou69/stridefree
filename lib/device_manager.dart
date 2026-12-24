@@ -64,6 +64,13 @@ class BleDeviceManager extends ChangeNotifier {
   StreamSubscription<int?>? _hrBatterySub;
   StreamSubscription<bool>? _hrConnSub;
 
+  // Batching pakietów BLE: najświeższa próbka w oknie 40 ms, natychmiastowy
+  // flush dla zmian stanu sprzętowego (safetyStop / hardwarePaused).
+  TreadmillData? _pendingData;
+  bool _pendingChanged = false;
+  Timer? _dataBatchTimer;
+  static const Duration _dataBatchWindow = Duration(milliseconds: 40);
+
   bool _disposed = false;
   bool _training = false;
   bool _reconnectInFlight = false;
@@ -87,6 +94,17 @@ class BleDeviceManager extends ChangeNotifier {
 
   void _notify() {
     if (!_disposed) notifyListeners();
+  }
+
+  void _flushData() {
+    _dataBatchTimer = null;
+    final d = _pendingData;
+    final changed = _pendingChanged;
+    _pendingData = null;
+    _pendingChanged = false;
+    if (d == null || _disposed) return;
+    if (!_dataCtrl.isClosed) _dataCtrl.add(d);
+    if (changed) _notify();
   }
 
   void configure({
@@ -157,8 +175,16 @@ class BleDeviceManager extends ChangeNotifier {
         if (_disposed) return;
         final changed = !d.sameValuesAs(last);
         last = d;
-        if (!_dataCtrl.isClosed) _dataCtrl.add(d);
-        if (changed) _notify();
+        _pendingData = d;
+        _pendingChanged |= changed;
+        final urgent = d.safetyStop != null || d.hardwarePaused != null;
+        if (urgent) {
+          _dataBatchTimer?.cancel();
+          _dataBatchTimer = null;
+          _flushData();
+        } else {
+          _dataBatchTimer ??= Timer(_dataBatchWindow, _flushData);
+        }
       });
 
       _connSub = t.connection.listen((isConnected) {
@@ -267,6 +293,10 @@ class BleDeviceManager extends ChangeNotifier {
   }
 
   Future<void> _clearTreadmill({required bool disconnectDevice}) async {
+    _dataBatchTimer?.cancel();
+    _dataBatchTimer = null;
+    _pendingData = null;
+    _pendingChanged = false;
     await _dataSub?.cancel();
     await _connSub?.cancel();
     _dataSub = null;
@@ -366,6 +396,9 @@ class BleDeviceManager extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     _stopReconnect();
+    _dataBatchTimer?.cancel();
+    _dataBatchTimer = null;
+    _pendingData = null;
     _dataSub?.cancel();
     _connSub?.cancel();
     _hrSampleSub?.cancel();

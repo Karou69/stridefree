@@ -11,6 +11,7 @@ import '../ai_generator.dart';
 import '../device_manager.dart';
 import '../l10n.dart';
 import '../models.dart';
+import '../native_core.dart';
 import '../ranking.dart';
 import '../state.dart';
 import '../track_view.dart';
@@ -340,11 +341,19 @@ class _WorkoutHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final wc = context.watch<WorkoutController>();
-    final dev = context.watch<BleDeviceManager>();
+    return ValueListenableBuilder<int>(
+      valueListenable: NativeCore.instance.slowPulse,
+      builder: (context, _, _) => _buildHeader(context),
+    );
+  }
+
+  Widget _buildHeader(BuildContext context) {
+    final wc = context.read<WorkoutController>();
+    final dev = context.read<BleDeviceManager>();
     final cs = Theme.of(context).colorScheme;
     final seg = wc.currentSegment;
     final next = wc.nextSegment;
+    final t = NativeCore.instance.telemetry;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -352,7 +361,7 @@ class _WorkoutHeader extends StatelessWidget {
         if (wc.program != null) ...[
           ProgramChart(
             program: wc.program!,
-            elapsedSec: wc.elapsed,
+            elapsedSec: t.elapsed.round(),
             height: compact ? 32 : 56,
           ),
           SizedBox(height: compact ? 4 : 8),
@@ -963,26 +972,33 @@ class _LiveMetricDetailPanel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final wc = context.watch<WorkoutController>();
-    final settings = context.watch<SettingsStore>();
-    return MetricDetailPanel(
-      detail: detail,
-      distanceM: wc.distanceM,
-      speedKmh: wc.speed,
-      kcal: wc.kcal,
-      elapsedSec: wc.elapsed,
-      steps: wc.steps.round(),
-      stepsEstimated: wc.stepsEstimated,
-      elevationM: wc.elevationM,
-      inclinePct: wc.incline,
-      hr: wc.hr,
-      maxHr: settings.maxHr,
-      hrZone: settings.hrZone(wc.hr),
-      heightCm: settings.heightCm,
-      stepGoal: settings.stepGoal,
-      race: wc.race,
-      onSelectStepGoal: settings.setStepGoal,
-      onClose: onClose,
+    return ValueListenableBuilder<int>(
+      valueListenable: NativeCore.instance.slowPulse,
+      builder: (context, _, _) {
+        final wc = context.read<WorkoutController>();
+        final settings = context.read<SettingsStore>();
+        final t = NativeCore.instance.telemetry;
+        final hr = t.f[FSlot.hr] > 0 ? t.f[FSlot.hr].round() : null;
+        return MetricDetailPanel(
+          detail: detail,
+          distanceM: t.distanceM,
+          speedKmh: t.speedKmh,
+          kcal: t.kcal,
+          elapsedSec: t.elapsed.round(),
+          steps: t.steps.round(),
+          stepsEstimated: wc.stepsEstimated,
+          elevationM: t.elevationM,
+          inclinePct: t.inclinePct,
+          hr: hr,
+          maxHr: settings.maxHr,
+          hrZone: t.hrZone,
+          heightCm: settings.heightCm,
+          stepGoal: settings.stepGoal,
+          race: wc.race,
+          onSelectStepGoal: settings.setStepGoal,
+          onClose: onClose,
+        );
+      },
     );
   }
 }
@@ -1007,70 +1023,91 @@ class _LiveWorkoutStats extends StatefulWidget {
 }
 
 class _LiveWorkoutStatsState extends State<_LiveWorkoutStats> {
-  bool _showPaceHero = false;
+  final ValueNotifier<bool> _showPaceHero = ValueNotifier<bool>(false);
+
+  @override
+  void dispose() {
+    _showPaceHero.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
-    final wc = context.watch<WorkoutController>();
+    final core = NativeCore.instance;
+    final t = core.telemetry;
+    final wc = context.read<WorkoutController>();
     final cs = Theme.of(context).colorScheme;
-    final paused = wc.state == RunState.paused;
     final isLandscape =
         MediaQuery.orientationOf(context) == Orientation.landscape;
-    final remainingTotal = wc.program != null
-        ? wc.program!.totalSec - wc.elapsed
+    final remainingBase = wc.program != null
+        ? wc.program!.totalSec
         : ((wc.goal.type == GoalType.time || wc.goal.type == GoalType.aiCoach)
-              ? (wc.goal.value * 60).round() - wc.elapsed
+              ? (wc.goal.value * 60).round()
               : null);
-
-    final targetPace = wc.targetSpeed < 0.5 ? null : 60 / wc.targetSpeed;
 
     return RepaintBoundary(
       child: Column(
         children: [
-          Row(
-            children: [
-              Expanded(
-                child: _Hero(
-                  label: paused ? tx('PAUZA', 'PAUSED') : tx('CZAS', 'TIME'),
-                  value: fmtDuration(wc.elapsed),
-                  sub: remainingTotal != null
-                      ? tx(
-                          'zostało ${fmtDuration(remainingTotal.clamp(0, 99999))}',
-                          '${fmtDuration(remainingTotal.clamp(0, 99999))} left',
-                        )
-                      : null,
-                  color: paused ? cs.tertiary : null,
-                  compact: isLandscape,
-                ),
-              ),
-              Expanded(
-                child: GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: () => setState(() => _showPaceHero = !_showPaceHero),
-                  child: _Hero(
-                    label: _showPaceHero
-                        ? tx('TEMPO min/km ⇄', 'PACE min/km ⇄')
-                        : tx('PRĘDKOŚĆ km/h ⇄', 'SPEED km/h ⇄'),
-                    value: _showPaceHero
-                        ? fmtPace(wc.paceMinPerKm)
-                        : wc.speed.toStringAsFixed(1),
-                    sub: _showPaceHero
-                        ? tx(
-                            'cel ${fmtPace(targetPace)}',
-                            'target ${fmtPace(targetPace)}',
-                          )
-                        : tx(
-                            'cel ${wc.targetSpeed.toStringAsFixed(1)}',
-                            'target ${wc.targetSpeed.toStringAsFixed(1)}',
-                          ),
-                    color: cs.primary,
-                    compact: isLandscape,
+          // Krytyczne Hero: bezpośredni odczyt FFI, odświeżany wyłącznie przy rewizji.
+          ValueListenableBuilder<int>(
+            valueListenable: core.pulse,
+            builder: (context, _, _) {
+              final paused = (t.flags & RunFlags.paused) != 0;
+              final elapsed = t.elapsed.round();
+              final remainingTotal = remainingBase != null
+                  ? remainingBase - elapsed
+                  : null;
+              final targetSpeed = t.f[FSlot.targetSpeed];
+              final targetPace = targetSpeed < 0.5 ? null : 60 / targetSpeed;
+              return Row(
+                children: [
+                  Expanded(
+                    child: _Hero(
+                      label: paused ? tx('PAUZA', 'PAUSED') : tx('CZAS', 'TIME'),
+                      value: fmtDuration(elapsed),
+                      sub: remainingTotal != null
+                          ? tx(
+                              'zostało ${fmtDuration(remainingTotal.clamp(0, 99999))}',
+                              '${fmtDuration(remainingTotal.clamp(0, 99999))} left',
+                            )
+                          : null,
+                      color: paused ? cs.tertiary : null,
+                      compact: isLandscape,
+                    ),
                   ),
-                ),
-              ),
-            ],
+                  Expanded(
+                    child: ValueListenableBuilder<bool>(
+                      valueListenable: _showPaceHero,
+                      builder: (context, showPace, _) => GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: () => _showPaceHero.value = !showPace,
+                        child: _Hero(
+                          label: showPace
+                              ? tx('TEMPO min/km ⇄', 'PACE min/km ⇄')
+                              : tx('PRĘDKOŚĆ km/h ⇄', 'SPEED km/h ⇄'),
+                          value: showPace
+                              ? fmtPace(t.f[FSlot.pace])
+                              : t.speedKmh.toStringAsFixed(1),
+                          sub: showPace
+                              ? tx(
+                                  'cel ${fmtPace(targetPace)}',
+                                  'target ${fmtPace(targetPace)}',
+                                )
+                              : tx(
+                                  'cel ${targetSpeed.toStringAsFixed(1)}',
+                                  'target ${targetSpeed.toStringAsFixed(1)}',
+                                ),
+                          color: cs.primary,
+                          compact: isLandscape,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              );
+            },
           ),
-          if (wc.race.active &&
+          if ((t.flags & RunFlags.raceActive) != 0 &&
               widget.activeDetail != MetricDetail.ranking) ...[
             SizedBox(height: isLandscape ? 4 : 8),
             LiveRankingBar(
@@ -1081,11 +1118,17 @@ class _LiveWorkoutStatsState extends State<_LiveWorkoutStats> {
             ),
           ],
           SizedBox(height: isLandscape ? 6 : 10),
-          _LiveMetricTiles(
-            secondary: false,
-            firstRowOnly: widget.splitMetrics,
-            compact: isLandscape,
-            onOpenDetail: widget.onOpenDetail,
+          // Statystyki tekstowe / kafelki: adaptacyjnie 1-2 Hz.
+          ValueListenableBuilder<int>(
+            valueListenable: core.slowPulse,
+            builder: (context, _, _) => RepaintBoundary(
+              child: _LiveMetricTiles(
+                secondary: false,
+                firstRowOnly: widget.splitMetrics,
+                compact: isLandscape,
+                onOpenDetail: widget.onOpenDetail,
+              ),
+            ),
           ),
         ],
       ),
@@ -1160,12 +1203,15 @@ class _LiveMetricTiles extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final wc = context.watch<WorkoutController>();
-    final settings = context.watch<SettingsStore>();
+    final wc = context.read<WorkoutController>();
+    final t = NativeCore.instance.telemetry;
+    final hrRaw = t.f[FSlot.hr];
+    final hr = hrRaw > 0 ? hrRaw.round() : null;
     return _Metrics(
       wc: wc,
-      hr: wc.hr,
-      zone: settings.hrZone(wc.hr),
+      t: t,
+      hr: hr,
+      zone: t.i[ISlot.hrZone],
       compact: compact,
       secondary: secondary,
       firstRowOnly: firstRowOnly,
@@ -1176,6 +1222,7 @@ class _LiveMetricTiles extends StatelessWidget {
 
 class _Metrics extends StatelessWidget {
   final WorkoutController wc;
+  final SharedTelemetry t;
   final int? hr;
   final int zone;
   final bool compact;
@@ -1184,6 +1231,7 @@ class _Metrics extends StatelessWidget {
   final ValueChanged<MetricDetail> onOpenDetail;
   const _Metrics({
     required this.wc,
+    required this.t,
     required this.hr,
     required this.zone,
     this.compact = false,
@@ -1208,7 +1256,7 @@ class _Metrics extends StatelessWidget {
       MetricDetail.calories,
       MetricTile(
         label: tx('Kalorie · jedz.', 'Calories · info'),
-        value: wc.kcal.toStringAsFixed(0),
+        value: t.kcal.toStringAsFixed(0),
         unit: 'kcal',
         icon: Icons.local_fire_department,
       ),
@@ -1230,7 +1278,7 @@ class _Metrics extends StatelessWidget {
         MetricDetail.track,
         MetricTile(
           label: tx('Dystans · tor', 'Distance · track'),
-          value: (wc.distanceM / 1000).toStringAsFixed(2),
+          value: (t.distanceM / 1000).toStringAsFixed(2),
           unit: 'km',
           icon: Icons.stadium_outlined,
         ),
@@ -1240,7 +1288,7 @@ class _Metrics extends StatelessWidget {
         MetricDetail.steps,
         MetricTile(
           label: tx('Kroki · cele', 'Steps · goals'),
-          value: fmtSteps(wc.steps.round(), estimated: wc.stepsEstimated),
+          value: fmtSteps(t.steps.round(), estimated: wc.stepsEstimated),
           icon: Icons.directions_walk,
         ),
       ),
@@ -1248,7 +1296,7 @@ class _Metrics extends StatelessWidget {
         MetricDetail.pace,
         MetricTile(
           label: tx('Tempo · prognoza', 'Pace · splits'),
-          value: fmtPace(wc.paceMinPerKm),
+          value: fmtPace(t.paceMinPerKm),
           unit: '/km',
           icon: Icons.speed,
         ),
@@ -1256,7 +1304,7 @@ class _Metrics extends StatelessWidget {
       if (!wc.settings.manualInclineEnabled && supportsIncline)
         MetricTile(
           label: tx('Nachylenie', 'Incline'),
-          value: wc.incline.toStringAsFixed(1),
+          value: t.inclinePct.toStringAsFixed(1),
           unit: '%',
           icon: Icons.terrain,
         ),
@@ -1265,7 +1313,7 @@ class _Metrics extends StatelessWidget {
         MetricDetail.elevation,
         MetricTile(
           label: tx('Wznios · piętra', 'Elev. · floors'),
-          value: wc.elevationM.toStringAsFixed(0),
+          value: t.elevationM.toStringAsFixed(0),
           unit: 'm',
           icon: Icons.landscape,
         ),
