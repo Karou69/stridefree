@@ -35,13 +35,7 @@ configure<ApplicationExtension> {
         }
         externalNativeBuild {
             cmake {
-                // Arch-specific NEON flags are set for arm64-v8a in CMakeLists.txt.
-                cppFlags += listOf(
-                    "-O3",
-                    "-ffast-math",
-                    "-flto",
-                    "-fvisibility=hidden",
-                )
+                // Optimization and architecture-specific flags are centralized in CMakeLists.txt.
                 arguments += listOf(
                     "-DANDROID_ARM_NEON=TRUE",
                     "-DANDROID_STL=c++_static",

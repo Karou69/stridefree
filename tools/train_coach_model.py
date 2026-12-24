@@ -1,117 +1,145 @@
-"""Trenuje mały lokalny model TFLite dla trenera bieżni StrideFree.
+"""Train the 16 -> 24 -> 12 -> 7 treadmill coach and export TFLite + ARM NEON weights.
 
-Wymagania:
-    pip install tensorflow
-
-Uruchomienie:
+Usage:
     python tools/train_coach_model.py
+    python tools/train_coach_model.py --samples 50000 --epochs 30
 
-Wynik: assets/models/coach_model.tflite (int8 quantyzowany, ~kilka KB)
+The trainer's feature layout is kept byte-for-byte compatible with
+lib/tflite_coach.dart::_buildFeatures. The generated C++ block is consumed by
+stride_core.cpp::stride_core_coach and uses row-major, 16-byte-aligned arrays.
 """
+
+from __future__ import annotations
+
+import argparse
+import math
+from pathlib import Path
+import tempfile
 
 import numpy as np
 import tensorflow as tf
 from tensorflow import keras
 from tensorflow.keras import layers
 
-# ---------------------------------------------------------------------------
-# Konfiguracja modelu
-# ---------------------------------------------------------------------------
 INPUT_LEN = 16
-OUTPUT_LEN = 7  # speedDelta(0..1) + 6 mode logits
-MODES = ['warmup', 'build', 'steady', 'push', 'recover', 'cooldown']
-PRESETS = ['fatBurn', 'endurance', 'intervals', 'recovery', 'custom']
-
-# ---------------------------------------------------------------------------
-# Generowanie syntetycznych danych treningowych
-# ---------------------------------------------------------------------------
-def _rand_feature(rng):
-    """Losowy wektor cech (16 wymiarów, znormalizowany [0,1])."""
-    return np.array([
-        rng.uniform(0, 1),          # currentSpeed / 20
-        rng.uniform(0, 1),          # defaultCruise / 20
-        rng.uniform(0, 1),          # hr / 220
-        rng.uniform(0, 1),          # hrTrend
-        rng.uniform(0.6, 1.0),      # maxHr / 220 (wysokie)
-        rng.uniform(0.7, 0.95),     # targetHrCeiling / 220
-        rng.uniform(0, 1),          # progress elapsed/target
-        rng.uniform(0, 1),          # remaining progress
-        *keras.utils.to_categorical(rng.integers(0, 5), num_classes=5),  # preset
-        float(rng.integers(0, 2)),  # supportsIncline
-        float(rng.integers(0, 2)),  # manualIncline
-        0.0,                        # rezerwa
-    ], dtype=np.float32)
+HIDDEN1 = 24
+HIDDEN2 = 12
+OUTPUT_LEN = 7
+MODES = ('warmup', 'build', 'steady', 'push', 'recover', 'cooldown')
+CPP_START = '// BEGIN GENERATED COACH WEIGHTS'
+CPP_END = '// END GENERATED COACH WEIGHTS'
 
 
-def _label_from_features(f):
-    """Heuretyczna etykieta na podstawie cech — używana do nauki nadzorowanej."""
-    currentSpeed = f[0] * 20.0
-    defaultCruise = f[1] * 20.0
-    hr = f[2] * 220.0
-    hrTrend = f[3] * 20.0 - 10.0
-    maxHr = f[4] * 220.0
-    ceiling = f[5] * 220.0
-    progress = f[6]
-    remaining = f[7]
-    preset = int(np.argmax(f[8:13]))
-
-    # --- Reguły etykietowania (odzwierciedlają dotychczasową logikę regułową) ---
-    mode = 'steady'
-    speedDelta = 0.0
-
-    if progress < 0.15 and remaining > 0.25:
-        mode = 'warmup'
-        speedDelta = -1.0
-    elif remaining <= 0.15 and remaining > 0.0:
-        mode = 'cooldown'
-        speedDelta = -1.5
-    elif hr > ceiling:
-        mode = 'recover'
-        speedDelta = -0.8
-    elif preset == 2:  # intervals
-        mode = 'push' if progress % 0.4 < 0.2 else 'recover'
-        speedDelta = 1.8 if mode == 'push' else -1.8
-    else:
-        pct = hr / max(maxHr, 1)
-        if pct < 0.65:
-            mode = 'build'
-            speedDelta = 0.3
-        elif pct > 0.82:
-            mode = 'recover'
-            speedDelta = -0.4
-        else:
-            mode = 'steady'
-            speedDelta = 0.0 if currentSpeed >= 4.5 else (defaultCruise - currentSpeed) * 0.3
-
-    # Wyjście modelu: speedDelta skalowane do [0,1] + one-hot mode
-    out = np.zeros(OUTPUT_LEN, dtype=np.float32)
-    out[0] = (speedDelta + 3.0) / 6.0  # -3..3 -> 0..1
-    modeIdx = MODES.index(mode)
-    out[1 + modeIdx] = 1.0
-    return out
+def _clamp(value: float, low: float, high: float) -> float:
+    return min(high, max(low, value))
 
 
-def generate_dataset(n_samples=20000, seed=42):
-    rng = np.random.RandomState(seed)
-    X = np.zeros((n_samples, INPUT_LEN), dtype=np.float32)
-    y = np.zeros((n_samples, OUTPUT_LEN), dtype=np.float32)
+def _rand_feature(rng: np.random.Generator) -> np.ndarray:
+    """Produce features in exactly the order used by Dart's _buildFeatures."""
+    speed = rng.uniform(0.0, 25.0)
+    cruise = rng.uniform(3.0, 16.0)
+    hr = rng.uniform(70.0, 210.0)
+    hr_trend = rng.uniform(-10.0, 10.0)
+    max_hr = rng.uniform(110.0, 210.0)
+    ceiling = rng.uniform(110.0, max(110.0, min(210.0, max_hr)))
+    elapsed = rng.uniform(0.0, 7200.0)
+    duration = rng.uniform(0.0, 7200.0)
+    preset_index = int(rng.integers(0, 5))
+    supports_incline = float(rng.integers(0, 2))
+    manual_incline = float(rng.integers(0, 2))
+    return np.asarray(
+        (
+            _clamp(speed / 20.0, 0.0, 1.5),
+            _clamp(cruise / 20.0, 0.0, 1.5),
+            _clamp(hr / 220.0, 0.0, 1.2),
+            _clamp(hr_trend / 10.0, -1.0, 1.0),
+            _clamp(max_hr / 220.0, 0.4, 1.2),
+            _clamp(ceiling / 220.0, 0.4, 1.2),
+            _clamp(elapsed / 3600.0, 0.0, 2.0),
+            _clamp(duration / 3600.0, 0.0, 2.0),
+            _clamp(preset_index / 5.0, 0.0, 1.0),
+            supports_incline,
+            manual_incline,
+            _clamp(hr / max(max_hr, 100.0), 0.0, 1.2),
+            _clamp((ceiling - hr) / 50.0, -1.0, 1.0),
+            _clamp((speed - cruise) / 5.0, -1.0, 1.0),
+            _clamp(elapsed / duration if duration > 0 else 0.0, 0.0, 1.5),
+            1.0,
+        ),
+        dtype=np.float32,
+    )
+
+
+def _labels_from_batch(features: np.ndarray) -> np.ndarray:
+    """Vectorized form of the local AI rules; output 0 is km/h delta, 1..6 are modes."""
+    speed = features[:, 0] * 20.0
+    cruise = features[:, 1] * 20.0
+    hr = features[:, 2] * 220.0
+    max_hr = features[:, 4] * 220.0
+    ceiling = features[:, 5] * 220.0
+    elapsed_s = features[:, 6] * 3600.0
+    duration_s = features[:, 7] * 3600.0
+    remaining_s = duration_s - elapsed_s
+    preset = np.rint(features[:, 8] * 5.0).astype(np.int32)
+
+    count = features.shape[0]
+    delta = np.zeros(count, dtype=np.float32)
+    mode_idx = np.full(count, MODES.index('steady'), dtype=np.int32)
+
+    warmup = (elapsed_s < 180.0) & (duration_s >= 480.0)
+    cooldown = (~warmup) & (duration_s > 0.0) & (remaining_s <= 180.0) & (duration_s >= 600.0)
+    high_hr = (~warmup) & (~cooldown) & (hr > ceiling)
+    intervals = (~warmup) & (~cooldown) & (~high_hr) & (preset == 2)
+    ordinary = ~(warmup | cooldown | high_hr | intervals)
+
+    mode_idx[warmup] = MODES.index('warmup')
+    delta[warmup] = -1.0
+    mode_idx[cooldown] = MODES.index('cooldown')
+    delta[cooldown] = -1.5
+    mode_idx[high_hr] = MODES.index('recover')
+    delta[high_hr] = -0.8
+
+    interval_cycle = np.floor((elapsed_s - 180.0) / 120.0)
+    interval_push = intervals & (np.mod(interval_cycle, 2) == 0) & (hr < max_hr * 0.85)
+    interval_recover = intervals & ~interval_push
+    mode_idx[interval_push] = MODES.index('push')
+    delta[interval_push] = 1.8
+    mode_idx[interval_recover] = MODES.index('recover')
+    delta[interval_recover] = -1.8
+
+    pct = hr / np.maximum(max_hr, 1.0)
+    build = ordinary & (pct < 0.65)
+    recover = ordinary & (pct > 0.82)
+    mode_idx[build] = MODES.index('build')
+    delta[build] = 0.3
+    mode_idx[recover] = MODES.index('recover')
+    delta[recover] = -0.4
+    steady_slow = ordinary & ~build & ~recover & (speed < 4.5)
+    delta[steady_slow] = (cruise[steady_slow] - speed[steady_slow]) * 0.3
+
+    output = np.zeros((count, OUTPUT_LEN), dtype=np.float32)
+    output[:, 0] = delta
+    output[np.arange(count), mode_idx + 1] = 1.0
+    return output
+
+
+def generate_dataset(n_samples: int = 30000, seed: int = 42) -> tuple[np.ndarray, np.ndarray]:
+    rng = np.random.default_rng(seed)
+    x = np.empty((n_samples, INPUT_LEN), dtype=np.float32)
     for i in range(n_samples):
-        f = _rand_feature(rng)
-        X[i] = f
-        y[i] = _label_from_features(f)
-    return X, y
+        x[i] = _rand_feature(rng)
+    return x, _labels_from_batch(x)
 
 
-# ---------------------------------------------------------------------------
-# Budowa modelu
-# ---------------------------------------------------------------------------
-def build_model():
-    model = keras.Sequential([
-        layers.Input(shape=(INPUT_LEN,)),
-        layers.Dense(24, activation='relu'),
-        layers.Dense(12, activation='relu'),
-        layers.Dense(OUTPUT_LEN, activation='linear'),
-    ])
+def build_model() -> keras.Model:
+    model = keras.Sequential(
+        [
+            layers.Input(shape=(INPUT_LEN,)),
+            layers.Dense(HIDDEN1, activation='relu'),
+            layers.Dense(HIDDEN2, activation='relu'),
+            layers.Dense(OUTPUT_LEN, activation='linear'),
+        ]
+    )
     model.compile(
         optimizer=keras.optimizers.Adam(learning_rate=0.001),
         loss='mse',
@@ -120,48 +148,125 @@ def build_model():
     return model
 
 
-# ---------------------------------------------------------------------------
-# Konwersja do TFLite (int8 quantyzowany)
-# ---------------------------------------------------------------------------
-def convert_to_tflite(keras_model, output_path):
-    converter = tf.lite.TFLiteConverter.from_keras_model(keras_model)
+def convert_to_tflite(model: keras.Model, output_path: Path, seed: int) -> None:
+    converter = tf.lite.TFLiteConverter.from_keras_model(model)
     converter.optimizations = [tf.lite.Optimize.DEFAULT]
     converter.target_spec.supported_types = [tf.int8]
-    converter.inference_input_type = tf.int8
-    converter.inference_output_type = tf.int8
+    x_sample, _ = generate_dataset(n_samples=256, seed=seed + 1)
 
-    # Representative dataset dla quantyzacji
-    X_sample, _ = generate_dataset(n_samples=200)
+    def representative_dataset():
+        for i in range(x_sample.shape[0]):
+            yield [x_sample[i : i + 1]]
 
-    def rep_dataset():
-        for i in range(X_sample.shape[0]):
-            yield [X_sample[i:i+1].astype(np.float32)]
-
-    converter.representative_dataset = rep_dataset
-    tflite_model = converter.convert()
-
-    with open(output_path, 'wb') as f:
-        f.write(tflite_model)
-    print(f'Zapisano model TFLite: {output_path} ({len(tflite_model)} bajtów)')
+    converter.representative_dataset = representative_dataset
+    # Quantize internal weights while keeping the Dart FFI-friendly float I/O contract.
+    converter.inference_input_type = tf.float32
+    converter.inference_output_type = tf.float32
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    model_bytes = converter.convert()
+    output_path.write_bytes(model_bytes)
+    print(f'Saved TFLite model: {output_path} ({len(model_bytes)} bytes)')
 
 
-# ---------------------------------------------------------------------------
-# Main
-# ---------------------------------------------------------------------------
-if __name__ == '__main__':
-    print('Generowanie danych treningowych...')
-    X, y = generate_dataset(n_samples=30000)
+def _cpp_float(value: float) -> str:
+    if not math.isfinite(float(value)):
+        raise ValueError('Refusing to export a non-finite coach weight')
+    if abs(float(value)) < 5e-10:
+        value = 0.0
+    literal = format(float(value), '.9g')
+    if '.' not in literal and 'e' not in literal.lower():
+        literal += '.0'
+    return literal + 'f'
 
-    print('Trening sieci neuronowej...')
+
+def _cpp_array(name: str, values: np.ndarray, dims: tuple[int, ...]) -> str:
+    flat = np.asarray(values, dtype=np.float32).reshape(-1)
+    expected = math.prod(dims)
+    if flat.size != expected:
+        raise ValueError(f'{name}: expected {expected} floats, received {flat.size}')
+    shape = ''.join(f'[{dim}]' for dim in dims)
+    lines = [f'alignas(16) constexpr float {name}{shape} = {{']
+    cursor = 0
+    if len(dims) == 1:
+        lines.append('    ' + ', '.join(_cpp_float(v) for v in flat) + '};')
+    else:
+        row_len = dims[-1]
+        for _ in range(expected // row_len):
+            row = ', '.join(_cpp_float(v) for v in flat[cursor : cursor + row_len])
+            lines.append(f'    {{{row}}},')
+            cursor += row_len
+        lines.append('};')
+    return '\n'.join(lines)
+
+
+def export_cpp_weights(model: keras.Model, cpp_path: Path) -> None:
+    dense = [layer for layer in model.layers if isinstance(layer, layers.Dense)]
+    expected = ((INPUT_LEN, HIDDEN1), (HIDDEN1, HIDDEN2), (HIDDEN2, OUTPUT_LEN))
+    if len(dense) != 3:
+        raise ValueError(f'Expected exactly three Dense layers, found {len(dense)}')
+
+    arrays: list[str] = ['constexpr int kCoachWeightsReady = 1;']
+    names = (('kCoachW1', 'kCoachB1'), ('kCoachW2', 'kCoachB2'), ('kCoachW3', 'kCoachB3'))
+    for layer, shape, (weight_name, bias_name) in zip(dense, expected, names, strict=True):
+        weights, bias = layer.get_weights()
+        if weights.shape != shape or bias.shape != (shape[1],):
+            raise ValueError(
+                f'{layer.name}: expected kernel {shape} and bias {(shape[1],)}, '
+                f'found {weights.shape} and {bias.shape}'
+            )
+        arrays.append(_cpp_array(weight_name, weights.T, (shape[1], shape[0])))
+        arrays.append(_cpp_array(bias_name, bias, (shape[1],)))
+
+    generated = '\n'.join(arrays)
+    source = cpp_path.read_text(encoding='utf-8')
+    start = source.find(CPP_START)
+    end = source.find(CPP_END)
+    if start < 0 or end < 0 or end <= start:
+        raise ValueError(f'Could not locate generated-weight markers in {cpp_path}')
+    start_content = start + len(CPP_START)
+    updated = source[:start_content] + '\n' + generated + '\n' + source[end:]
+    cpp_path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(
+        'w', encoding='utf-8', newline='\n', dir=cpp_path.parent, delete=False
+    ) as temp:
+        temp.write(updated)
+        temp_path = Path(temp.name)
+    temp_path.replace(cpp_path)
+    print(f'Exported aligned ARM NEON weights: {cpp_path}')
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--samples', type=int, default=30000)
+    parser.add_argument('--epochs', type=int, default=25)
+    parser.add_argument('--seed', type=int, default=42)
+    parser.add_argument(
+        '--tflite-output',
+        type=Path,
+        default=Path(__file__).resolve().parents[1] / 'assets/models/coach_model.tflite',
+    )
+    parser.add_argument(
+        '--cpp-output',
+        type=Path,
+        default=Path(__file__).resolve().parents[1]
+        / 'android/app/src/main/cpp/stride_core.cpp',
+    )
+    args = parser.parse_args()
+
+    keras.utils.set_random_seed(args.seed)
+    x, y = generate_dataset(args.samples, args.seed)
     model = build_model()
-    model.fit(X, y, epochs=25, batch_size=128, validation_split=0.1, verbose=1)
+    model.fit(
+        x,
+        y,
+        epochs=args.epochs,
+        batch_size=128,
+        validation_split=0.1,
+        verbose=1,
+    )
+    convert_to_tflite(model, args.tflite_output, args.seed)
+    export_cpp_weights(model, args.cpp_output)
 
-    import os
-    out_dir = os.path.join(os.path.dirname(__file__), '..', 'assets', 'models')
-    os.makedirs(out_dir, exist_ok=True)
-    out_path = os.path.join(out_dir, 'coach_model.tflite')
 
-    print('Konwersja do TFLite...')
-    convert_to_tflite(model, out_path)
-
-    print('Gotowe. Teraz możesz użyć modelu w aplikacji Flutter.')
+if __name__ == '__main__':
+    main()

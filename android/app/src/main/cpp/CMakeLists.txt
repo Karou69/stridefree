@@ -20,9 +20,18 @@ if(CMAKE_ANDROID_ARCH_ABI STREQUAL "arm64-v8a" OR CMAKE_SYSTEM_PROCESSOR MATCHES
         -fvisibility=hidden
         -fno-exceptions
         -fno-rtti
-        -fno-stack-protector
+        -fno-unwind-tables
+        -fno-asynchronous-unwind-tables
+        -ffunction-sections
+        -fdata-sections
+        -g0
     )
-    target_link_options(stride_core PRIVATE -flto)
+    target_link_options(stride_core PRIVATE
+        -flto
+        -Wl,--gc-sections
+        -Wl,--icf=safe
+        -Wl,--strip-debug
+    )
 else()
     target_compile_options(stride_core PRIVATE
         -O3

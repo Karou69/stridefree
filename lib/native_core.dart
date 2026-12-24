@@ -78,8 +78,8 @@ abstract final class RunFlags {
 /// Widok bezpośrednio na wyrównany blok C++ — bez kopiowania, bez alokacji.
 class SharedTelemetry {
   SharedTelemetry(this.fPtr, this.iPtr)
-      : f = fPtr.asTypedList(320),
-        i = iPtr.asTypedList(128);
+    : f = fPtr.asTypedList(320),
+      i = iPtr.asTypedList(128);
 
   final Pointer<Float> fPtr;
   final Pointer<Int32> iPtr;
@@ -153,78 +153,55 @@ typedef _NHrFilter = Float Function(Pointer<Void>, Int32);
 typedef _DHrFilter = double Function(Pointer<Void>, int);
 typedef _NMlp = Void Function(Pointer<Void>, Pointer<Float>, Pointer<Float>);
 typedef _DMlp = void Function(Pointer<Void>, Pointer<Float>, Pointer<Float>);
+typedef _NCoachAvailable = Int32 Function();
+typedef _DCoachAvailable = int Function();
+typedef _NCoach = Void Function(Pointer<Float>, Pointer<Float>);
+typedef _DCoach = void Function(Pointer<Float>, Pointer<Float>);
 typedef _NBytecode = Int32 Function(Pointer<Void>, Pointer<Uint8>, Int32);
 typedef _DBytecode = int Function(Pointer<Void>, Pointer<Uint8>, int);
-typedef _NRaceSet = Void Function(
-  Pointer<Void>,
-  Int32,
-  Float,
-  Float,
-  Float,
-  Int32,
-);
-typedef _DRaceSet = void Function(
-  Pointer<Void>,
-  int,
-  double,
-  double,
-  double,
-  int,
-);
-typedef _NRaceStep = Void Function(
-  Pointer<Void>,
-  Float,
-  Int32,
-  Int32,
-  Float,
-  Float,
-);
-typedef _DRaceStep = void Function(
-  Pointer<Void>,
-  double,
-  int,
-  int,
-  double,
-  double,
-);
-typedef _NTick = Void Function(
-  Pointer<Void>,
-  Float,
-  Float,
-  Float,
-  Float,
-  Float,
-);
-typedef _DTick = void Function(
-  Pointer<Void>,
-  double,
-  double,
-  double,
-  double,
-  double,
-);
+typedef _NRaceSet =
+    Void Function(Pointer<Void>, Int32, Float, Float, Float, Int32);
+typedef _DRaceSet =
+    void Function(Pointer<Void>, int, double, double, double, int);
+typedef _NRaceStep =
+    Void Function(Pointer<Void>, Float, Int32, Int32, Float, Float);
+typedef _DRaceStep =
+    void Function(Pointer<Void>, double, int, int, double, double);
+typedef _NTick =
+    Void Function(Pointer<Void>, Float, Float, Float, Float, Float);
+typedef _DTick =
+    void Function(Pointer<Void>, double, double, double, double, double);
 
 final class _Bindings {
   _Bindings(DynamicLibrary lib)
-      : size = lib.lookupFunction<_NSize, _DSize>('stride_core_size'),
-        block = lib.lookupFunction<_NBlock, _DBlock>('stride_core_block'),
-        init = lib.lookupFunction<_NVoidPtr, _DVoidPtr>('stride_core_init'),
-        commit = lib.lookupFunction<_NCommit, _DCommit>('stride_core_commit'),
-        kcalPerSec =
-            lib.lookupFunction<_NKcal, _DKcal>('stride_core_kcal_per_sec'),
-        strideLength =
-            lib.lookupFunction<_NStride, _DStride>('stride_core_stride_length'),
-        hrFilter =
-            lib.lookupFunction<_NHrFilter, _DHrFilter>('stride_core_hr_filter'),
-        mlp = lib.lookupFunction<_NMlp, _DMlp>('stride_core_mlp'),
-        bytecode =
-            lib.lookupFunction<_NBytecode, _DBytecode>('stride_core_bytecode'),
-        raceSetRunner = lib.lookupFunction<_NRaceSet, _DRaceSet>(
-          'stride_core_race_set_runner',
-        ),
-        raceStep =
-            lib.lookupFunction<_NRaceStep, _DRaceStep>('stride_core_race_step'),
-        tick = lib.lookupFunction<_NTick, _DTick>('stride_core_tick');
+    : size = lib.lookupFunction<_NSize, _DSize>('stride_core_size'),
+      block = lib.lookupFunction<_NBlock, _DBlock>('stride_core_block'),
+      init = lib.lookupFunction<_NVoidPtr, _DVoidPtr>('stride_core_init'),
+      commit = lib.lookupFunction<_NCommit, _DCommit>('stride_core_commit'),
+      kcalPerSec = lib.lookupFunction<_NKcal, _DKcal>(
+        'stride_core_kcal_per_sec',
+      ),
+      strideLength = lib.lookupFunction<_NStride, _DStride>(
+        'stride_core_stride_length',
+      ),
+      hrFilter = lib.lookupFunction<_NHrFilter, _DHrFilter>(
+        'stride_core_hr_filter',
+      ),
+      mlp = lib.lookupFunction<_NMlp, _DMlp>('stride_core_mlp'),
+      coachAvailable = lib.lookupFunction<_NCoachAvailable, _DCoachAvailable>(
+        'stride_core_coach_available',
+      ),
+      coach = lib.lookupFunction<_NCoach, _DCoach>('stride_core_coach'),
+      bytecode = lib.lookupFunction<_NBytecode, _DBytecode>(
+        'stride_core_bytecode',
+      ),
+      raceSetRunner = lib.lookupFunction<_NRaceSet, _DRaceSet>(
+        'stride_core_race_set_runner',
+      ),
+      raceStep = lib.lookupFunction<_NRaceStep, _DRaceStep>(
+        'stride_core_race_step',
+      ),
+      tick = lib.lookupFunction<_NTick, _DTick>('stride_core_tick');
 
   final _DSize size;
   final _DBlock block;
@@ -234,6 +211,8 @@ final class _Bindings {
   final _DStride strideLength;
   final _DHrFilter hrFilter;
   final _DMlp mlp;
+  final _DCoachAvailable coachAvailable;
+  final _DCoach coach;
   final _DBytecode bytecode;
   final _DRaceSet raceSetRunner;
   final _DRaceStep raceStep;
@@ -266,6 +245,10 @@ class NativeCore {
     _codeData = ByteData.sublistView(_codeView);
     _inBuf = malloc<Float>(6);
     _outBuf = malloc<Float>(2);
+    _coachInBuf = malloc<Float>(16);
+    _coachOutBuf = malloc<Float>(7);
+    _coachIn = _coachInBuf.asTypedList(16);
+    _coachOut = _coachOutBuf.asTypedList(7);
     _hrRing.setAll(0, [0, 0, 0, 0]);
   }
 
@@ -279,6 +262,10 @@ class NativeCore {
   late final ByteData _codeData;
   late final Pointer<Float> _inBuf;
   late final Pointer<Float> _outBuf;
+  late final Pointer<Float> _coachInBuf;
+  late final Pointer<Float> _coachOutBuf;
+  late final Float32List _coachIn;
+  late final Float32List _coachOut;
   final Float32List _hrRing = Float32List(4);
   int _revision = 0;
   int _lastSlowPulseMs = 0;
@@ -383,19 +370,66 @@ class NativeCore {
           }
           f[_codeBuf[pc++]] = pop();
           break;
-        case 4: { final y = pop(), x = pop(); push(x + y); break; }
-        case 5: { final y = pop(), x = pop(); push(x - y); break; }
-        case 6: { final y = pop(), x = pop(); push(x * y); break; }
-        case 7: { final y = pop(), x = pop(); push(y != 0 ? x / y : 0); break; }
-        case 8: { final y = pop(), x = pop(); push(x < y ? x : y); break; }
-        case 9: { final y = pop(), x = pop(); push(x > y ? x : y); break; }
-        case 10: {
-          final hi = pop(), lo = pop(), v = pop();
-          push(v < lo ? lo : v > hi ? hi : v);
-          break;
-        }
-        case 11: { final y = pop(), x = pop(); push(x < y ? 1.0 : 0.0); break; }
-        case 12: { final y = pop(), x = pop(); push(x > y ? 1.0 : 0.0); break; }
+        case 4:
+          {
+            final y = pop(), x = pop();
+            push(x + y);
+            break;
+          }
+        case 5:
+          {
+            final y = pop(), x = pop();
+            push(x - y);
+            break;
+          }
+        case 6:
+          {
+            final y = pop(), x = pop();
+            push(x * y);
+            break;
+          }
+        case 7:
+          {
+            final y = pop(), x = pop();
+            push(y != 0 ? x / y : 0);
+            break;
+          }
+        case 8:
+          {
+            final y = pop(), x = pop();
+            push(x < y ? x : y);
+            break;
+          }
+        case 9:
+          {
+            final y = pop(), x = pop();
+            push(x > y ? x : y);
+            break;
+          }
+        case 10:
+          {
+            final hi = pop(), lo = pop(), v = pop();
+            push(
+              v < lo
+                  ? lo
+                  : v > hi
+                  ? hi
+                  : v,
+            );
+            break;
+          }
+        case 11:
+          {
+            final y = pop(), x = pop();
+            push(x < y ? 1.0 : 0.0);
+            break;
+          }
+        case 12:
+          {
+            final y = pop(), x = pop();
+            push(x > y ? 1.0 : 0.0);
+            break;
+          }
         case 13:
           if (pc >= len) {
             pc = len;
@@ -475,6 +509,28 @@ class NativeCore {
     _telemetry.setF(FSlot.mlpCoachSpeed, output2[1]);
   }
 
+  bool get hasTrainedCoach =>
+      _bindings != null && _bindings!.coachAvailable() == 1;
+
+  @pragma('vm:align-loops')
+  bool coach(Float32List input16, Float32List output7) {
+    final bindings = _bindings;
+    if (bindings == null ||
+        bindings.coachAvailable() != 1 ||
+        input16.length < 16 ||
+        output7.length < 7) {
+      return false;
+    }
+    for (int i = 0; i < 16; ++i) {
+      _coachIn[i] = input16[i];
+    }
+    bindings.coach(_coachInBuf, _coachOutBuf);
+    for (int i = 0; i < 7; ++i) {
+      output7[i] = _coachOut[i];
+    }
+    return true;
+  }
+
   void raceSetRunner(
     int idx,
     double base,
@@ -511,9 +567,10 @@ class NativeCore {
     final f = _telemetry.f;
     final t = elapsedSec * 0.045;
     for (var j = 0; j < count; j++) {
-      final s = (f[FSlot.runnerBase + j] +
-              _sin(t + f[FSlot.runnerPhase + j]) * f[FSlot.runnerAmp + j])
-          .clamp(2.5, 24.0);
+      final s =
+          (f[FSlot.runnerBase + j] +
+                  _sin(t + f[FSlot.runnerPhase + j]) * f[FSlot.runnerAmp + j])
+              .clamp(2.5, 24.0);
       f[FSlot.runnerSpeed + j] = s;
       f[FSlot.runnerDist + j] += s / 3.6 * dt;
     }
@@ -624,10 +681,7 @@ double _sin(double x) {
   if (r > 3.141592653589793) r -= 6.283185307179586;
   final r2 = r * r;
   return r *
-      (1.0 +
-          r2 *
-              (-1.0 / 6.0 +
-                  r2 * (1.0 / 120.0 + r2 * (-1.0 / 5040.0))));
+      (1.0 + r2 * (-1.0 / 6.0 + r2 * (1.0 / 120.0 + r2 * (-1.0 / 5040.0))));
 }
 
 /// Kompilator bajtkodu uint8 dla reguł treningowych i celów użytkownika.

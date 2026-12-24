@@ -1,7 +1,7 @@
 // Wspólne komponenty interfejsu: kafelki metryk, sterowanie +/-, wykresy oraz renderer tekstu AI.
 import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/foundation.dart' show listEquals;
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import 'l10n.dart';
 import 'models.dart';
