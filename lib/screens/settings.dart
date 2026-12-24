@@ -20,7 +20,8 @@ class SettingsScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final s = context.watch<SettingsStore>();
+    context.select<SettingsStore, int>((store) => store.revision);
+    final s = context.read<SettingsStore>();
     final cs = Theme.of(context).colorScheme;
     return Scaffold(
       appBar: AppBar(
@@ -557,23 +558,27 @@ class SettingsScreen extends StatelessWidget {
   }
 
   Future<void> _showDebugLogDialog(BuildContext context) async {
-    var content = await AppLogger.instance.readAll();
-    if (!context.mounted) return;
-    await showDialog<void>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setStateDialog) => AlertDialog(
+    final content = ValueNotifier<String>(await AppLogger.instance.readAll());
+    if (!context.mounted) {
+      content.dispose();
+      return;
+    }
+    try {
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
           title: Text(tx('Logi debugowania', 'Debug logs')),
           content: SizedBox(
             width: double.maxFinite,
             height: 360,
             child: SingleChildScrollView(
               reverse: true,
-              child: SelectableText(
-                content.isEmpty
-                    ? tx('(brak logów)', '(no logs yet)')
-                    : content,
-                style: const TextStyle(fontFamily: 'monospace', fontSize: 11),
+              child: ValueListenableBuilder<String>(
+                valueListenable: content,
+                builder: (context, value, _) => SelectableText(
+                  value.isEmpty ? tx('(brak logów)', '(no logs yet)') : value,
+                  style: const TextStyle(fontFamily: 'monospace', fontSize: 11),
+                ),
               ),
             ),
           ),
@@ -581,13 +586,13 @@ class SettingsScreen extends StatelessWidget {
             TextButton(
               onPressed: () async {
                 await AppLogger.instance.clear();
-                setStateDialog(() => content = '');
+                content.value = '';
               },
               child: Text(tx('Wyczyść', 'Clear')),
             ),
             TextButton(
               onPressed: () async {
-                await Clipboard.setData(ClipboardData(text: content));
+                await Clipboard.setData(ClipboardData(text: content.value));
                 if (ctx.mounted) {
                   ScaffoldMessenger.of(ctx).showSnackBar(
                     SnackBar(
@@ -603,7 +608,7 @@ class SettingsScreen extends StatelessWidget {
                 await FilePicker.saveFile(
                   dialogTitle: tx('Zapisz logi', 'Save logs'),
                   fileName: 'stridefree_debug.log',
-                  bytes: utf8.encode(content),
+                  bytes: utf8.encode(content.value),
                 );
               },
               child: Text(tx('Zapisz plik', 'Save file')),
@@ -614,8 +619,10 @@ class SettingsScreen extends StatelessWidget {
             ),
           ],
         ),
-      ),
-    );
+      );
+    } finally {
+      content.dispose();
+    }
   }
 }
 
@@ -687,13 +694,19 @@ class _GitHubSyncSection extends StatefulWidget {
 }
 
 class _GitHubSyncSectionState extends State<_GitHubSyncSection> {
-  bool _busy = false;
+  final ValueNotifier<bool> _busy = ValueNotifier<bool>(false);
+
+  @override
+  void dispose() {
+    _busy.dispose();
+    super.dispose();
+  }
 
   Future<void> _sync({required bool push}) async {
     final s = context.read<SettingsStore>();
     final h = context.read<HistoryStore>();
     final p = context.read<ProgramStore>();
-    setState(() => _busy = true);
+    _busy.value = true;
     try {
       final res = await runCloudSync(s, h, p, push: push);
       if (!mounted) return;
@@ -719,13 +732,14 @@ class _GitHubSyncSectionState extends State<_GitHubSyncSection> {
         SnackBar(content: Text(e.toString().replaceFirst('Exception: ', ''))),
       );
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) _busy.value = false;
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final s = context.watch<SettingsStore>();
+    context.select<SettingsStore, int>((store) => store.revision);
+    final s = context.read<SettingsStore>();
     final cs = Theme.of(context).colorScheme;
     return _Section(tx('Chmura GitHub (kopia .gz)', 'GitHub Cloud (.gz sync)'), [
       _SyncedTextField(
@@ -750,28 +764,31 @@ class _GitHubSyncSectionState extends State<_GitHubSyncSection> {
         value: s.ghAutoSync,
         onChanged: (v) => s.setGitHub(autoSync: v),
       ),
-      Row(
-        children: [
-          Expanded(
-            child: FilledButton.tonalIcon(
-              icon: _busy
-                  ? const SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : const Icon(Icons.cloud_sync),
-              label: Text(tx('Synchronizuj', 'Sync now')),
-              onPressed: _busy ? null : () => _sync(push: true),
+      ValueListenableBuilder<bool>(
+        valueListenable: _busy,
+        builder: (context, busy, _) => Row(
+          children: [
+            Expanded(
+              child: FilledButton.tonalIcon(
+                icon: busy
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.cloud_sync),
+                label: Text(tx('Synchronizuj', 'Sync now')),
+                onPressed: busy ? null : () => _sync(push: true),
+              ),
             ),
-          ),
-          const SizedBox(width: 8),
-          OutlinedButton.icon(
-            icon: const Icon(Icons.cloud_download),
-            label: Text(tx('Pobierz', 'Pull')),
-            onPressed: _busy ? null : () => _sync(push: false),
-          ),
-        ],
+            const SizedBox(width: 8),
+            OutlinedButton.icon(
+              icon: const Icon(Icons.cloud_download),
+              label: Text(tx('Pobierz', 'Pull')),
+              onPressed: busy ? null : () => _sync(push: false),
+            ),
+          ],
+        ),
       ),
       const SizedBox(height: 6),
       Text(

@@ -23,6 +23,39 @@ final hrMeasurementChar = Guid('2A37');
 final batteryService = Guid('180F');
 final batteryLevelChar = Guid('2A19');
 
+BluetoothService? _findService(List<BluetoothService> services, Guid uuid) {
+  final len = services.length;
+  for (int i = 0; i < len; ++i) {
+    final service = services[i];
+    if (service.uuid == uuid) return service;
+  }
+  return null;
+}
+
+BluetoothCharacteristic? _findCharacteristic(
+  List<BluetoothCharacteristic> characteristics,
+  Guid uuid,
+) {
+  final len = characteristics.length;
+  for (int i = 0; i < len; ++i) {
+    final characteristic = characteristics[i];
+    if (characteristic.uuid == uuid) return characteristic;
+  }
+  return null;
+}
+
+String _hexBytes(List<int> bytes) {
+  final len = bytes.length;
+  if (len == 0) return '';
+  final out = StringBuffer();
+  for (int i = 0; i < len; ++i) {
+    if (i > 0) out.write(' ');
+    final hex = bytes[i].toRadixString(16).padLeft(2, '0');
+    out.write(hex);
+  }
+  return out.toString();
+}
+
 class HardwareResumeDetector {
   double? _previousSpeedKmh;
   int _risingSamples = 0;
@@ -273,7 +306,7 @@ Future<Treadmill> connectAnyTreadmill(
   );
   try {
     final services = await device.discoverServices();
-    final ftms = services.where((s) => s.uuid == ftmsService).firstOrNull;
+    final ftms = _findService(services, ftmsService);
     if (ftms != null && !preferFitShow) {
       return await FtmsTreadmill.attach(device, ftms);
     }
@@ -360,8 +393,8 @@ class FtmsTreadmill extends Treadmill {
       }),
     );
 
-    BluetoothCharacteristic? find(Guid g) =>
-        ftms.characteristics.where((c) => c.uuid == g).firstOrNull;
+    BluetoothCharacteristic? find(Guid uuid) =>
+        _findCharacteristic(ftms.characteristics, uuid);
 
     final dataC = find(treadmillDataChar);
     if (dataC != null) {
@@ -471,7 +504,7 @@ class FtmsTreadmill extends Treadmill {
     final isAppEcho = _appStatusEchoGuard.consume(op);
     AppLogger.log(
       'FTMS_STATUS',
-      'rx ${v.map((b) => b.toRadixString(16).padLeft(2, '0')).join(' ')} (echo=$isAppEcho stopping=$_stopping recovering=$_recoveringStart started=$_startedOnce)',
+      'rx ${_hexBytes(v)} (echo=$isAppEcho stopping=$_stopping recovering=$_recoveringStart started=$_startedOnce)',
     );
     final statusData = parseFtmsMachineStatus(op);
     if (statusData == null) return;
@@ -620,7 +653,7 @@ class FtmsTreadmill extends Treadmill {
       try {
         AppLogger.log(
           'FTMS_TX',
-          'write ${bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join(' ')} (withoutResp=$_cpWithoutResponse)',
+          'write ${_hexBytes(bytes)} (withoutResp=$_cpWithoutResponse)',
         );
         await cp
             .write(bytes, withoutResponse: _cpWithoutResponse)
@@ -915,10 +948,10 @@ class HeartRateMonitor {
       );
 
       final services = await device.discoverServices();
-      final svc = services.where((s) => s.uuid == hrService).firstOrNull;
-      final c = svc?.characteristics
-          .where((c) => c.uuid == hrMeasurementChar)
-          .firstOrNull;
+      final svc = _findService(services, hrService);
+      final c = svc == null
+          ? null
+          : _findCharacteristic(svc.characteristics, hrMeasurementChar);
       if (c == null) {
         throw Exception(
           tx(
@@ -936,12 +969,10 @@ class HeartRateMonitor {
       );
       await c.setNotifyValue(true);
 
-      final batSvc = services
-          .where((s) => s.uuid == batteryService)
-          .firstOrNull;
-      final batChar = batSvc?.characteristics
-          .where((c) => c.uuid == batteryLevelChar)
-          .firstOrNull;
+      final batSvc = _findService(services, batteryService);
+      final batChar = batSvc == null
+          ? null
+          : _findCharacteristic(batSvc.characteristics, batteryLevelChar);
       if (batChar != null) {
         try {
           final val = await batChar.read();

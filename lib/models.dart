@@ -128,31 +128,74 @@ class WorkoutProgram {
     this.builtIn = false,
   });
 
-  int get totalSec => segments.fold(0, (a, s) => a + s.durationSec);
+  @pragma('vm:prefer-inline')
+  @pragma('vm:align-loops')
+  int get totalSec {
+    var total = 0;
+    final len = segments.length;
+    for (int i = 0; i < len; ++i) {
+      total += segments[i].durationSec;
+    }
+    return total;
+  }
 
-  double get maxSpeed => segments.fold(0.0, (a, s) {
-    final hi = s.speed > s.effectiveEndSpeed ? s.speed : s.effectiveEndSpeed;
-    return hi > a ? hi : a;
-  });
+  @pragma('vm:prefer-inline')
+  @pragma('vm:align-loops')
+  double get maxSpeed {
+    var max = 0.0;
+    final len = segments.length;
+    for (int i = 0; i < len; ++i) {
+      final segment = segments[i];
+      final end = segment.effectiveEndSpeed;
+      final high = segment.speed > end ? segment.speed : end;
+      if (high > max) max = high;
+    }
+    return max;
+  }
 
-  double get estimatedKm => segments.fold(
-    0.0,
-    (a, s) => a + ((s.speed + s.effectiveEndSpeed) / 2) * s.durationSec / 3600,
-  );
+  @pragma('vm:prefer-inline')
+  @pragma('vm:align-loops')
+  double get estimatedKm {
+    var total = 0.0;
+    final len = segments.length;
+    for (int i = 0; i < len; ++i) {
+      final segment = segments[i];
+      total +=
+          ((segment.speed + segment.effectiveEndSpeed) / 2) *
+          segment.durationSec /
+          3600;
+    }
+    return total;
+  }
 
-  Map<String, dynamic> toJson() => {
-    'id': id,
-    'name': name,
-    'desc': description,
-    'segments': segments.map((s) => s.toJson()).toList(),
-  };
+  Map<String, dynamic> toJson() {
+    final len = segments.length;
+    final jsonSegments = List<Map<String, dynamic>>.filled(
+      len,
+      const <String, dynamic>{},
+      growable: false,
+    );
+    for (int i = 0; i < len; ++i) {
+      jsonSegments[i] = segments[i].toJson();
+    }
+    return {
+      'id': id,
+      'name': name,
+      'desc': description,
+      'segments': jsonSegments,
+    };
+  }
 
   factory WorkoutProgram.fromJson(Map<String, dynamic> j) {
     final rawSegs = (j['segments'] as List?) ?? const [];
-    final segs = rawSegs
-        .whereType<Map>()
-        .map((e) => Segment.fromJson(Map<String, dynamic>.from(e)))
-        .toList();
+    final segs = <Segment>[];
+    final rawLen = rawSegs.length;
+    for (int i = 0; i < rawLen; ++i) {
+      final entry = rawSegs[i];
+      if (entry is Map) {
+        segs.add(Segment.fromJson(Map<String, dynamic>.from(entry)));
+      }
+    }
     if (segs.isEmpty) {
       segs.add(Segment(durationSec: 300, speed: 5.0));
     }
@@ -169,6 +212,7 @@ enum GoalType { none, time, distance, calories, hrZone, aiCoach }
 
 enum AiCoachPreset { fatBurn, endurance, intervals, recovery, custom }
 
+@pragma('vm:prefer-inline')
 String aiCoachPresetLabel(AiCoachPreset preset) => switch (preset) {
   AiCoachPreset.fatBurn => tx('Spalanie tłuszczu', 'Fat Burn'),
   AiCoachPreset.endurance => tx('Kondycja i tempo', 'Endurance'),
@@ -199,8 +243,7 @@ class Goal {
     GoalType.time => '${value.toStringAsFixed(0)} min',
     GoalType.distance => '${value.toStringAsFixed(1)} km',
     GoalType.calories => '${value.toStringAsFixed(0)} kcal',
-    GoalType.hrZone =>
-      '${value.round()}–${(value2 ?? value + 15).round()} bpm',
+    GoalType.hrZone => '${value.round()}–${(value2 ?? value + 15).round()} bpm',
     GoalType.aiCoach =>
       'AI: ${aiCoachPresetLabel(aiPreset ?? AiCoachPreset.endurance)} · ${value > 0 ? '${value.round()} min' : '∞'}',
   };
@@ -308,36 +351,48 @@ class WorkoutSession {
     if (aiCoached) 'aiC': true,
   };
 
-  factory WorkoutSession.fromJson(Map<String, dynamic> j) => WorkoutSession(
-    id: j['id'] as String,
-    start: DateTime.parse(j['start'] as String),
-    title: j['title'] as String,
-    durationSec: (j['dur'] as num).toInt(),
-    distanceKm: (j['km'] as num).toDouble(),
-    kcal: (j['kcal'] as num).toDouble(),
-    maxSpeed: (j['max'] as num).toDouble(),
-    avgHr: (j['ahr'] as num?)?.toInt(),
-    maxHr: (j['mhr'] as num?)?.toInt(),
-    elevationM: (j['elev'] as num?)?.toDouble() ?? 0,
-    steps: (j['steps'] as num?)?.toInt(),
-    stepsEstimated: j['stEst'] == true,
-    hrFromExternalBand: j['hrExt'] == true,
-    aiSummary: j['aiSum'] as String?,
-    speedSamples: ((j['ss'] as List?) ?? [])
-        .map((e) => (e as num).toDouble())
-        .toList(),
-    hrSamples: ((j['hs'] as List?) ?? [])
-        .map((e) => (e as num).toInt())
-        .toList(),
-    source: j['src'] as String?,
-    rankPlace: (j['rp'] as num?)?.toInt(),
-    rankTotal: (j['rt'] as num?)?.toInt(),
-    aiCoached: j['aiC'] == true,
-  );
+  @pragma('vm:align-loops')
+  factory WorkoutSession.fromJson(Map<String, dynamic> j) {
+    final rawSpeeds = (j['ss'] as List?) ?? const [];
+    final rawHeartRates = (j['hs'] as List?) ?? const [];
+    final speedLen = rawSpeeds.length;
+    final hrLen = rawHeartRates.length;
+    final speeds = List<double>.filled(speedLen, 0.0);
+    final heartRates = List<int>.filled(hrLen, 0);
+    for (int i = 0; i < speedLen; ++i) {
+      speeds[i] = (rawSpeeds[i] as num).toDouble();
+    }
+    for (int i = 0; i < hrLen; ++i) {
+      heartRates[i] = (rawHeartRates[i] as num).toInt();
+    }
+    return WorkoutSession(
+      id: j['id'] as String,
+      start: DateTime.parse(j['start'] as String),
+      title: j['title'] as String,
+      durationSec: (j['dur'] as num).toInt(),
+      distanceKm: (j['km'] as num).toDouble(),
+      kcal: (j['kcal'] as num).toDouble(),
+      maxSpeed: (j['max'] as num).toDouble(),
+      avgHr: (j['ahr'] as num?)?.toInt(),
+      maxHr: (j['mhr'] as num?)?.toInt(),
+      elevationM: (j['elev'] as num?)?.toDouble() ?? 0,
+      steps: (j['steps'] as num?)?.toInt(),
+      stepsEstimated: j['stEst'] == true,
+      hrFromExternalBand: j['hrExt'] == true,
+      aiSummary: j['aiSum'] as String?,
+      speedSamples: speeds,
+      hrSamples: heartRates,
+      source: j['src'] as String?,
+      rankPlace: (j['rp'] as num?)?.toInt(),
+      rankTotal: (j['rt'] as num?)?.toInt(),
+      aiCoached: j['aiC'] == true,
+    );
+  }
 }
 
 // ---------- Biomechaniczny model długości pojedynczego kroku ----------
 
+@pragma('vm:prefer-inline')
 double strideLengthM(double heightCm, double kmh, {double inclinePct = 0}) {
   final h = heightCm / 100;
   final double factor;
@@ -352,12 +407,20 @@ double strideLengthM(double heightCm, double kmh, {double inclinePct = 0}) {
   return h * factor * slopeAdj;
 }
 
-final RegExp _thousandsRegex = RegExp(r'\B(?=(\d{3})+(?!\d))');
-
+@pragma('vm:prefer-inline')
 String fmtSteps(int steps, {bool estimated = false}) {
-  final sep = isEn ? ',' : ' ';
-  final s = steps.toString().replaceAllMapped(_thousandsRegex, (_) => sep);
-  return estimated ? '≈$s' : s;
+  final raw = steps.toString();
+  final len = raw.length;
+  final start = raw.codeUnitAt(0) == 45 ? 1 : 0;
+  final separator = isEn ? ',' : ' ';
+  final out = StringBuffer();
+  if (start != 0) out.write('-');
+  for (int i = start; i < len; ++i) {
+    if (i > start && (len - i) % 3 == 0) out.write(separator);
+    out.writeCharCode(raw.codeUnitAt(i));
+  }
+  final formatted = out.toString();
+  return estimated ? '≈$formatted' : formatted;
 }
 
 // ---------- Pomocniki formatowania ----------

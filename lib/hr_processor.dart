@@ -1,76 +1,92 @@
-// Algorytm wygładzania tętna z opaski optycznej (Decathlon HRM Band itp.)
-// oraz kompensacja opóźnienia pomiaru z przedramienia.
+import 'dart:typed_data';
+
 import 'devices.dart';
 
 class HrProcessor {
-  final List<int> _medWin = [];
+  final Int32List _medWin = Int32List(3);
+  int _medCount = 0;
+  int _medNext = 0;
   double? _smoothed;
   double? _prevSmoothed;
-  DateTime? _lastAt;
+  int _lastAtMs = 0;
   int _trendCount = 0;
   int _trendSign = 0;
   int _lostContactCount = 0;
   int? _lastOutput;
 
   void reset() {
-    _medWin.clear();
+    _medWin.fillRange(0, 3, 0);
+    _medCount = 0;
+    _medNext = 0;
     _smoothed = null;
     _prevSmoothed = null;
-    _lastAt = null;
+    _lastAtMs = 0;
     _trendCount = 0;
     _trendSign = 0;
     _lostContactCount = 0;
     _lastOutput = null;
   }
 
+  @pragma('vm:prefer-inline')
+  @pragma('vm:align-loops')
   int? process(HeartRateSample sample) {
-    final now = DateTime.now();
-    final dt = _lastAt == null
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final lastAtMs = _lastAtMs;
+    final dt = lastAtMs == 0
         ? 1.0
-        : (now.difference(_lastAt!).inMilliseconds / 1000).clamp(0.3, 5.0);
+        : ((nowMs - lastAtMs) / 1000.0).clamp(0.3, 5.0);
 
-    if (!sample.contactDetected || sample.bpm < 35 || sample.bpm > 235) {
-      _lostContactCount++;
-      return _lostContactCount <= 5 ? _lastOutput : null;
+    final bpm = sample.bpm;
+    if (!sample.contactDetected || bpm < 35 || bpm > 235) {
+      final lost = ++_lostContactCount;
+      return lost <= 5 ? _lastOutput : null;
     }
     _lostContactCount = 0;
-    _lastAt = now;
+    _lastAtMs = nowMs;
 
-    // 1. Filtr medianowy z 3 ostatnich próbek odcina pojedyncze piki optyczne (bez alokacji listy)
-    _medWin.add(sample.bpm);
-    if (_medWin.length > 3) _medWin.removeAt(0);
-    final double med;
-    if (_medWin.length == 1) {
-      med = _medWin[0].toDouble();
-    } else if (_medWin.length == 2) {
-      med = (_medWin[0] > _medWin[1] ? _medWin[0] : _medWin[1]).toDouble();
+    if (_medCount < 3) {
+      _medWin[_medCount++] = bpm;
+      _medNext = _medCount % 3;
     } else {
-      final a = _medWin[0], b = _medWin[1], c = _medWin[2];
+      _medWin[_medNext] = bpm;
+      _medNext = (_medNext + 1) % 3;
+    }
+
+    final start = _medCount == 3 ? _medNext : 0;
+    final a = _medWin[start];
+    final b = _medCount > 1 ? _medWin[(start + 1) % 3] : a;
+    final double med;
+    if (_medCount == 1) {
+      med = a.toDouble();
+    } else if (_medCount == 2) {
+      med = (a > b ? a : b).toDouble();
+    } else {
+      final c = _medWin[(start + 2) % 3];
       final m = a <= b
           ? (b <= c ? b : (a <= c ? c : a))
           : (a <= c ? a : (b <= c ? c : b));
       med = m.toDouble();
     }
 
-    if (_smoothed == null) {
+    final smoothed = _smoothed;
+    if (smoothed == null) {
       _smoothed = med;
       _prevSmoothed = med;
       return _lastOutput = med.round();
     }
 
-    // 2. Fizjologiczny ogranicznik tempa zmian (maks. ~6 bpm/s)
     final maxStep = (6.0 * dt).clamp(3.0, 18.0);
-    final clamped = (med - _smoothed!).abs() > maxStep
-        ? _smoothed! + maxStep * (med - _smoothed!).sign
+    final delta = med - smoothed;
+    final clamped = delta.abs() > maxStep
+        ? smoothed + maxStep * delta.sign
         : med;
-
-    // 3. Adaptacyjne wygładzanie EMA
     final alpha = sample.rrMs.isNotEmpty ? 0.35 : 0.25;
-    _prevSmoothed = _smoothed;
-    _smoothed = _smoothed! * (1.0 - alpha) + clamped * alpha;
+    _prevSmoothed = smoothed;
+    final nextSmoothed = smoothed * (1.0 - alpha) + clamped * alpha;
+    _smoothed = nextSmoothed;
 
-    // 4. Predykcyjna kompensacja opóźnienia optycznego (~3.5 s przy stałym trendzie)
-    final vel = (_smoothed! - _prevSmoothed!) / dt;
+    final prevSmoothed = _prevSmoothed!;
+    final vel = (nextSmoothed - prevSmoothed) / dt;
     final sign = vel.abs() < 0.2 ? 0 : (vel > 0 ? 1 : -1);
     if (sign != 0 && sign == _trendSign) {
       _trendCount++;
@@ -79,44 +95,72 @@ class HrProcessor {
       _trendCount = sign == 0 ? 0 : 1;
     }
     final lead = _trendCount >= 3 ? (vel * 3.5).clamp(-4.0, 5.0) : 0.0;
-
-    return _lastOutput = (_smoothed! + lead).round().clamp(35, 235);
+    return _lastOutput = (nextSmoothed + lead).round().clamp(35, 235);
   }
 }
 
-/// Przesuwa próbki tętna z opaski optycznej o [shiftSamples] (1 próbka = 5 s) wcześniej w czasie.
+@pragma('vm:align-loops')
 List<int> alignOpticalHrSamples(List<int> hrSamples, {int shiftSamples = 1}) {
-  if (shiftSamples <= 0 || hrSamples.length <= shiftSamples) return hrSamples;
-  return [
-    for (var i = shiftSamples; i < hrSamples.length; i++) hrSamples[i],
-    for (var i = 0; i < shiftSamples; i++) hrSamples.last,
-  ];
+  final len = hrSamples.length;
+  if (shiftSamples <= 0 || len <= shiftSamples) return hrSamples;
+  final out = List<int>.filled(len, 0, growable: false);
+  var i = 0;
+  for (; i < len - shiftSamples; ++i) {
+    out[i] = hrSamples[i + shiftSamples];
+  }
+  final last = hrSamples[len - 1];
+  for (; i < len; ++i) {
+    out[i] = last;
+  }
+  return out;
 }
 
-/// Wylicza krzywą zależności średniego tętna od prędkości (co 0.5 km/h) bez zbędnych alokacji.
+@pragma('vm:align-loops')
 List<({double speedKmh, double avgHr})> computeSpeedVsHr(
   List<double> speeds,
   List<int> hrs, {
   int shiftSamples = 0,
 }) {
-  if (speeds.isEmpty || hrs.isEmpty) return const [];
+  final speedLen = speeds.length;
+  final hrLen = hrs.length;
+  if (speedLen == 0 || hrLen == 0) return const [];
   final shift = shiftSamples < 0 ? 0 : shiftSamples;
-  final n = speeds.length < hrs.length ? speeds.length : hrs.length;
-  final sum = <int, double>{};
-  final cnt = <int, int>{};
+  final n = speedLen < hrLen ? speedLen : hrLen;
+  final keys = <int>[];
+  final sums = <double>[];
+  final counts = <int>[];
 
-  for (var i = 0; i < n; i++) {
-    final s = speeds[i];
-    final hrIdx = (i + shift) < hrs.length ? i + shift : hrs.length - 1;
-    final h = hrs[hrIdx];
-    if (s < 2.0 || h <= 0) continue;
-    final bucket = (s * 2).round();
-    sum[bucket] = (sum[bucket] ?? 0) + h;
-    cnt[bucket] = (cnt[bucket] ?? 0) + 1;
+  for (int i = 0; i < n; ++i) {
+    final speed = speeds[i];
+    final hrIndex = i + shift < hrLen ? i + shift : hrLen - 1;
+    final hr = hrs[hrIndex];
+    if (speed < 2.0 || hr <= 0) continue;
+    final bucket = (speed * 2).round();
+
+    var lo = 0;
+    var hi = keys.length;
+    while (lo < hi) {
+      final mid = (lo + hi) >> 1;
+      if (keys[mid] < bucket) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    if (lo < keys.length && keys[lo] == bucket) {
+      sums[lo] += hr;
+      counts[lo]++;
+    } else {
+      keys.insert(lo, bucket);
+      sums.insert(lo, hr.toDouble());
+      counts.insert(lo, 1);
+    }
   }
 
-  final keys = sum.keys.toList()..sort();
-  return [
-    for (final k in keys) (speedKmh: k / 2.0, avgHr: sum[k]! / cnt[k]!),
-  ];
+  final out = <({double speedKmh, double avgHr})>[];
+  final bucketCount = keys.length;
+  for (int i = 0; i < bucketCount; ++i) {
+    out.add((speedKmh: keys[i] / 2.0, avgHr: sums[i] / counts[i]));
+  }
+  return out;
 }

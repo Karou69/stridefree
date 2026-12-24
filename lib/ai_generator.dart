@@ -57,14 +57,25 @@ String buildCompactAiContext(
     }
   }
   final avg7 = s7 > 0 ? (km7 / (s7 / 3600)).toStringAsFixed(1) : '0';
-  final recent = sessions
-      .take(5)
-      .map((s) {
-        final dt = '${s.start.month}/${s.start.day}';
-        final hr = s.avgHr != null ? ' hr${s.avgHr}' : '';
-        return '$dt ${s.distanceKm.toStringAsFixed(1)}km ${(s.durationSec / 60).round()}m avg${s.avgSpeed.toStringAsFixed(1)}$hr';
-      })
-      .join('; ');
+  final recentBuffer = StringBuffer();
+  final recentCount = sessions.length < 5 ? sessions.length : 5;
+  for (int i = 0; i < recentCount; ++i) {
+    if (i > 0) recentBuffer.write('; ');
+    final session = sessions[i];
+    final hr = session.avgHr != null ? ' hr${session.avgHr}' : '';
+    recentBuffer
+      ..write(session.start.month)
+      ..write('/')
+      ..write(session.start.day)
+      ..write(' ')
+      ..write(session.distanceKm.toStringAsFixed(1))
+      ..write('km ')
+      ..write((session.durationSec / 60).round())
+      ..write('m avg')
+      ..write(session.avgSpeed.toStringAsFixed(1))
+      ..write(hr);
+  }
+  final recent = recentBuffer.toString();
 
   return 'Profile:${heightCm.round()}cm,${weightKg.round()}kg,${age}y,HRmax${220 - age},lim${speedLimit.toStringAsFixed(0)}km/h'
       '${manualInclineEnabled ? ',manInc${manualInclinePct.toStringAsFixed(1)}%' : ''}\n'
@@ -72,10 +83,24 @@ String buildCompactAiContext(
       'Recent5:${recent.isEmpty ? 'none' : recent}';
 }
 
+@pragma('vm:align-loops')
+String _concatTextParts(List? parts) {
+  if (parts == null || parts.isEmpty) return '';
+  final out = StringBuffer();
+  final len = parts.length;
+  for (int i = 0; i < len; ++i) {
+    final part = parts[i];
+    if (part is Map) out.write(part['text'] as String? ?? '');
+  }
+  return out.toString();
+}
+
 Future<String> readHttpUtf8(HttpClientResponse res) async {
-  final chunks = await res.toList();
-  final bytes = chunks.expand((e) => e).toList();
-  return utf8.decode(bytes, allowMalformed: true);
+  final bytes = BytesBuilder(copy: false);
+  await for (final chunk in res) {
+    bytes.add(chunk);
+  }
+  return utf8.decode(bytes.takeBytes(), allowMalformed: true);
 }
 
 Uint8List pcm16MonoToWav(Uint8List pcm, {int sampleRate = 16000}) {
@@ -177,9 +202,7 @@ Future<String> _callAi({
           final decoded = jsonDecode(body) as Map;
           final cands = decoded['candidates'] as List?;
           final parts = cands?.firstOrNull?['content']?['parts'] as List?;
-          final text = (parts ?? const [])
-              .map((p) => (p as Map?)?['text'] as String? ?? '')
-              .join();
+          final text = _concatTextParts(parts);
           if (text.trim().isEmpty) {
             throw Exception(
               tx(
@@ -334,10 +357,7 @@ Future<String> transcribeWorkoutSpeech({
           final decoded = jsonDecode(body) as Map;
           final candidates = decoded['candidates'] as List?;
           final parts = candidates?.firstOrNull?['content']?['parts'] as List?;
-          final transcript = (parts ?? const [])
-              .map((part) => (part as Map?)?['text'] as String? ?? '')
-              .join()
-              .trim();
+          final transcript = _concatTextParts(parts).trim();
           if (transcript.isEmpty) {
             throw Exception(
               tx(

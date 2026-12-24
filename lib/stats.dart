@@ -7,21 +7,61 @@ enum Period { week, month, year, all }
 enum Metric { distance, time, calories, count }
 
 const List<String> _enMonthShort = [
-  'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-  'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
 ];
 const List<String> _plMonthShort = [
-  'Sty', 'Lut', 'Mar', 'Kwi', 'Maj', 'Cze',
-  'Lip', 'Sie', 'Wrz', 'Paź', 'Lis', 'Gru',
+  'Sty',
+  'Lut',
+  'Mar',
+  'Kwi',
+  'Maj',
+  'Cze',
+  'Lip',
+  'Sie',
+  'Wrz',
+  'Paź',
+  'Lis',
+  'Gru',
 ];
 
 const List<String> _enMonthLong = [
-  'January', 'February', 'March', 'April', 'May', 'June',
-  'July', 'August', 'September', 'October', 'November', 'December',
+  'January',
+  'February',
+  'March',
+  'April',
+  'May',
+  'June',
+  'July',
+  'August',
+  'September',
+  'October',
+  'November',
+  'December',
 ];
 const List<String> _plMonthLong = [
-  'Styczeń', 'Luty', 'Marzec', 'Kwiecień', 'Maj', 'Czerwiec',
-  'Lipiec', 'Sierpień', 'Wrzesień', 'Październik', 'Listopad', 'Grudzień',
+  'Styczeń',
+  'Luty',
+  'Marzec',
+  'Kwiecień',
+  'Maj',
+  'Czerwiec',
+  'Lipiec',
+  'Sierpień',
+  'Wrzesień',
+  'Październik',
+  'Listopad',
+  'Grudzień',
 ];
 
 const List<String> _enDayShort = ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'];
@@ -59,6 +99,7 @@ class PeriodStats {
     required this.todayIndex,
   });
 
+  @pragma('vm:align-loops')
   void _ensureSummary() {
     if (_summaryComputed) return;
     _summaryComputed = true;
@@ -67,11 +108,15 @@ class PeriodStats {
     var kc = 0.0;
     final days = <int>{};
     WorkoutSession? top;
-    for (final item in sessions) {
+    final len = sessions.length;
+    for (int i = 0; i < len; ++i) {
+      final item = sessions[i];
       k += item.distanceKm;
       s += item.durationSec;
       kc += item.kcal;
-      days.add((item.start.year << 9) | (item.start.month << 5) | item.start.day);
+      days.add(
+        (item.start.year << 9) | (item.start.month << 5) | item.start.day,
+      );
       if (top == null || item.distanceKm > top.distanceKm) top = item;
     }
     _km = k;
@@ -105,12 +150,36 @@ class PeriodStats {
     Metric.count => count.toDouble(),
   };
 
-  double totalWithin(Metric m, Duration span) => _value(
-    sessions.where((s) => s.start.difference(start) < span),
-    m,
-  );
+  @pragma('vm:align-loops')
+  double totalWithin(Metric m, Duration span) {
+    var result = 0.0;
+    final len = sessions.length;
+    for (int i = 0; i < len; ++i) {
+      final item = sessions[i];
+      if (item.start.difference(start) >= span) continue;
+      switch (m) {
+        case Metric.distance:
+          result += item.distanceKm;
+        case Metric.time:
+          result += item.durationSec / 60.0;
+        case Metric.calories:
+          result += item.kcal;
+        case Metric.count:
+          result += 1.0;
+      }
+    }
+    return result;
+  }
 
-  List<double> values(Metric m) => [for (final b in buckets) _value(b, m)];
+  @pragma('vm:align-loops')
+  List<double> values(Metric m) {
+    final len = buckets.length;
+    final out = List<double>.filled(len, 0.0, growable: false);
+    for (int i = 0; i < len; ++i) {
+      out[i] = _value(buckets[i], m);
+    }
+    return out;
+  }
 
   WorkoutSession? get best {
     _ensureSummary();
@@ -128,15 +197,32 @@ class PeriodStats {
   }
 }
 
-double _value(Iterable<WorkoutSession> list, Metric m) => switch (m) {
-  Metric.distance => list.fold(0.0, (a, s) => a + s.distanceKm),
-  Metric.time => list.fold(0.0, (a, s) => a + s.durationSec / 60.0),
-  Metric.calories => list.fold(0.0, (a, s) => a + s.kcal),
-  Metric.count => list.length.toDouble(),
-};
+@pragma('vm:prefer-inline')
+@pragma('vm:align-loops')
+double _value(List<WorkoutSession> list, Metric m) {
+  if (m == Metric.count) return list.length.toDouble();
+  var sum = 0.0;
+  final len = list.length;
+  for (int i = 0; i < len; ++i) {
+    final item = list[i];
+    switch (m) {
+      case Metric.distance:
+        sum += item.distanceKm;
+      case Metric.time:
+        sum += item.durationSec / 60.0;
+      case Metric.calories:
+        sum += item.kcal;
+      case Metric.count:
+        break;
+    }
+  }
+  return sum;
+}
 
+@pragma('vm:prefer-inline')
 DateTime _day(DateTime d) => DateTime(d.year, d.month, d.day);
 
+@pragma('vm:align-loops')
 PeriodStats computePeriod(
   List<WorkoutSession> all,
   Period p,
@@ -189,8 +275,10 @@ PeriodStats computePeriod(
       }
     case Period.all:
       var firstYear = today.year;
-      for (final s in all) {
-        if (s.start.year < firstYear) firstYear = s.start.year;
+      final allLen = all.length;
+      for (int i = 0; i < allLen; ++i) {
+        final year = all[i].start.year;
+        if (year < firstYear) firstYear = year;
       }
       start = DateTime(firstYear, 1, 1);
       end = DateTime(today.year + 1, 1, 1);
@@ -200,13 +288,24 @@ PeriodStats computePeriod(
       todayIdx = bucketCount - 1;
   }
 
-  final inRange = all
-      .where((s) => !s.start.isBefore(start) && s.start.isBefore(end))
-      .toList(growable: false)
-    ..sort((a, b) => b.start.compareTo(a.start));
+  final inRange = <WorkoutSession>[];
+  final allLen = all.length;
+  for (int i = 0; i < allLen; ++i) {
+    final session = all[i];
+    if (!session.start.isBefore(start) && session.start.isBefore(end)) {
+      inRange.add(session);
+    }
+  }
+  inRange.sort((a, b) => b.start.compareTo(a.start));
 
-  final buckets = List.generate(bucketCount, (_) => <WorkoutSession>[]);
-  for (final s in inRange) {
+  final buckets = List<List<WorkoutSession>>.generate(
+    bucketCount,
+    (_) => <WorkoutSession>[],
+    growable: false,
+  );
+  final inRangeLen = inRange.length;
+  for (int i = 0; i < inRangeLen; ++i) {
+    final s = inRange[i];
     final idx = switch (p) {
       Period.week => s.start.weekday - 1,
       Period.month => s.start.day - 1,

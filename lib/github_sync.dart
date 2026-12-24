@@ -1,6 +1,7 @@
 // Lekka synchronizacja historii treningów i programów z prywatnym repozytorium GitHub (.json.gz).
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:flutter/foundation.dart' show kIsWeb;
 
@@ -8,6 +9,9 @@ import 'ai_generator.dart' show readHttpUtf8;
 import 'l10n.dart';
 import 'models.dart';
 import 'state.dart' show prefs;
+
+List<int> _encodeCompressedPayload(Map<String, dynamic> payload) =>
+    gzip.encode(utf8.encode(jsonEncode(payload)));
 
 class GitHubSyncResult {
   final int pulledSessions;
@@ -91,19 +95,21 @@ Future<GitHubSyncResult> syncWithGitHub({
           cleanToken,
           accept: 'application/vnd.github.raw+json',
         );
-        final rawRes = await rawReq.close().timeout(const Duration(seconds: 25));
+        final rawRes = await rawReq.close().timeout(
+          const Duration(seconds: 25),
+        );
         if (rawRes.statusCode == 200) {
-          final chunks = await rawRes.toList();
-          gzBytes = chunks.expand((e) => e).toList();
+          final bytes = <int>[];
+          await for (final chunk in rawRes) {
+            bytes.addAll(chunk);
+          }
+          gzBytes = bytes;
         }
       }
       if (gzBytes != null && gzBytes.isNotEmpty) {
         final String jsonStr;
         try {
-          jsonStr = utf8.decode(
-            gzip.decode(gzBytes),
-            allowMalformed: true,
-          );
+          jsonStr = utf8.decode(gzip.decode(gzBytes), allowMalformed: true);
         } catch (e) {
           throw FormatException(
             tx(
@@ -164,16 +170,34 @@ Future<GitHubSyncResult> syncWithGitHub({
         }
       } catch (_) {}
 
-      final payload = jsonEncode({
+      final programCount = mergedPrograms.length;
+      final programJson = List<Map<String, dynamic>>.filled(
+        programCount,
+        const <String, dynamic>{},
+        growable: false,
+      );
+      for (int i = 0; i < programCount; ++i) {
+        programJson[i] = mergedPrograms[i].toJson();
+      }
+      final sessionCount = mergedSessions.length;
+      final sessionJson = List<Map<String, dynamic>>.filled(
+        sessionCount,
+        const <String, dynamic>{},
+        growable: false,
+      );
+      for (int i = 0; i < sessionCount; ++i) {
+        sessionJson[i] = mergedSessions[i].toJson();
+      }
+      final payloadData = <String, dynamic>{
         'app': 'StrideFree',
         'v': 2,
         'updated': DateTime.now().toUtc().toIso8601String(),
         'settings': localSettings,
-        'programs': mergedPrograms.map((p) => p.toJson()).toList(),
-        'sessions': mergedSessions.map((s) => s.toJson()).toList(),
-        if (localTfliteWeights != null) 'tfliteWeights': localTfliteWeights,
-      });
-      final gz = gzip.encode(utf8.encode(payload));
+        'programs': programJson,
+        'sessions': sessionJson,
+        'tfliteWeights': ?localTfliteWeights,
+      };
+      final gz = await Isolate.run(() => _encodeCompressedPayload(payloadData));
       compressedBytes = gz.length;
 
       final putReq = await client.putUrl(uri);
@@ -203,7 +227,9 @@ Future<GitHubSyncResult> syncWithGitHub({
         );
       }
       if (putRes.statusCode < 200 || putRes.statusCode >= 300) {
-        throw Exception('GitHub PUT (${putRes.statusCode}): ${_ghErr(putBody)}');
+        throw Exception(
+          'GitHub PUT (${putRes.statusCode}): ${_ghErr(putBody)}',
+        );
       }
     }
 

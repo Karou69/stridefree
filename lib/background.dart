@@ -4,6 +4,9 @@ import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import 'l10n.dart';
 
 final bool _isAndroid = defaultTargetPlatform == TargetPlatform.android;
+const List<ForegroundServiceTypes> _kConnectedDeviceService = [
+  ForegroundServiceTypes.connectedDevice,
+];
 
 class WorkoutBackground {
   static bool _initialized = false;
@@ -37,6 +40,7 @@ class WorkoutBackground {
     _initialized = true;
   }
 
+  @pragma('vm:prefer-inline')
   static Future<void> start(String title, String text) async {
     if (!_isAndroid) return;
     final seq = ++_opSeq;
@@ -64,7 +68,7 @@ class WorkoutBackground {
         if (seq != _opSeq) return;
         await FlutterForegroundTask.startService(
           serviceId: 1001,
-          serviceTypes: [ForegroundServiceTypes.connectedDevice],
+          serviceTypes: _kConnectedDeviceService,
           notificationTitle: title,
           notificationText: text,
         );

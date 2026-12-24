@@ -71,6 +71,12 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
   bool _leaving = false;
   MetricDetail? activeDetail;
   bool rankingMinimized = false;
+  final ValueNotifier<int> _uiRevision = ValueNotifier<int>(0);
+
+  void _update(VoidCallback update) {
+    update();
+    _uiRevision.value++;
+  }
 
   @override
   void initState() {
@@ -81,6 +87,7 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
   @override
   void dispose() {
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    _uiRevision.dispose();
     super.dispose();
   }
 
@@ -178,65 +185,68 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
       child: Scaffold(
         appBar: null,
         body: SafeArea(
-          child: LayoutBuilder(
-            builder: (context, c) {
-              final wide = c.maxWidth > 680;
-              final splitMetrics = wide && isLandscape;
-              final liveStats = _LiveWorkoutStats(
-                activeDetail: activeDetail,
-                rankingMinimized: rankingMinimized,
-                splitMetrics: splitMetrics,
-                onOpenDetail: (d) => setState(() => activeDetail = d),
-                onToggleMinimize: () =>
-                    setState(() => rankingMinimized = !rankingMinimized),
-              );
-
-              Widget rightSidePanel = const _Controls();
-              if (activeDetail != null) {
-                rightSidePanel = _LiveMetricDetailPanel(
-                  detail: activeDetail!,
-                  onClose: () => setState(() => activeDetail = null),
+          child: ValueListenableBuilder<int>(
+            valueListenable: _uiRevision,
+            builder: (context, _, _) => LayoutBuilder(
+              builder: (context, c) {
+                final wide = c.maxWidth > 680;
+                final splitMetrics = wide && isLandscape;
+                final liveStats = _LiveWorkoutStats(
+                  activeDetail: activeDetail,
+                  rankingMinimized: rankingMinimized,
+                  splitMetrics: splitMetrics,
+                  onOpenDetail: (d) => _update(() => activeDetail = d),
+                  onToggleMinimize: () =>
+                      _update(() => rankingMinimized = !rankingMinimized),
                 );
-              } else if (splitMetrics) {
-                rightSidePanel = Column(
+
+                Widget rightSidePanel = const _Controls();
+                if (activeDetail != null) {
+                  rightSidePanel = _LiveMetricDetailPanel(
+                    detail: activeDetail!,
+                    onClose: () => _update(() => activeDetail = null),
+                  );
+                } else if (splitMetrics) {
+                  rightSidePanel = Column(
+                    children: [
+                      const _Controls(hideManualIncline: true),
+                      const SizedBox(height: 8),
+                      _LiveMetricTiles(
+                        secondary: true,
+                        compact: true,
+                        onOpenDetail: (d) => _update(() => activeDetail = d),
+                      ),
+                    ],
+                  );
+                }
+
+                return ListView(
+                  padding: EdgeInsets.fromLTRB(16, isLandscape ? 8 : 0, 16, 12),
                   children: [
-                    const _Controls(hideManualIncline: true),
-                    const SizedBox(height: 8),
-                    _LiveMetricTiles(
-                      secondary: true,
-                      compact: true,
-                      onOpenDetail: (d) => setState(() => activeDetail = d),
-                    ),
-                  ],
-                );
-              }
-
-              return ListView(
-                padding: EdgeInsets.fromLTRB(16, isLandscape ? 8 : 0, 16, 12),
-                children: [
-                  _WorkoutHeader(compact: isLandscape),
-                  SizedBox(height: isLandscape ? 6 : 12),
-                  if (wide)
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Expanded(child: liveStats),
-                        const SizedBox(width: 16),
-                        Expanded(child: rightSidePanel),
+                    _WorkoutHeader(compact: isLandscape),
+                    SizedBox(height: isLandscape ? 6 : 12),
+                    if (wide)
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Expanded(child: liveStats),
+                          const SizedBox(width: 16),
+                          Expanded(child: rightSidePanel),
+                        ],
+                      )
+                    else ...[
+                      liveStats,
+                      const SizedBox(height: 14),
+                      const _Controls(),
+                      if (activeDetail != null) ...[
+                        const SizedBox(height: 12),
+                        rightSidePanel,
                       ],
-                    )
-                  else ...[
-                    liveStats,
-                    const SizedBox(height: 14),
-                    const _Controls(),
-                    if (activeDetail != null) ...[
-                      const SizedBox(height: 12),
-                      rightSidePanel,
                     ],
                   ],
-                ],
-              );
-            },
+                );
+              },
+            ),
           ),
         ),
         bottomNavigationBar: SafeArea(
@@ -727,8 +737,14 @@ class _AiCoachPromptDialogState extends State<_AiCoachPromptDialog> {
   Timer? _recordingTimer;
   bool _recording = false;
   bool _transcribing = false;
+  final ValueNotifier<int> _revision = ValueNotifier<int>(0);
   String? _streamError;
   String? _error;
+
+  void _update(VoidCallback update) {
+    update();
+    _revision.value++;
+  }
 
   @override
   void initState() {
@@ -744,7 +760,7 @@ class _AiCoachPromptDialogState extends State<_AiCoachPromptDialog> {
     if (_recording || _transcribing) return;
     final settings = context.read<SettingsStore>();
     if (settings.aiApiKey.trim().isEmpty) {
-      setState(() {
+      _update(() {
         _error = tx(
           'Dodaj klucz API w Profil → Generator AI, aby użyć transkrypcji AI.',
           'Add an API key in Profile → AI Generator to use AI transcription.',
@@ -753,7 +769,7 @@ class _AiCoachPromptDialogState extends State<_AiCoachPromptDialog> {
       return;
     }
 
-    setState(() => _error = null);
+    _update(() => _error = null);
     try {
       if (!await _recorder.hasPermission()) {
         throw StateError(
@@ -794,14 +810,14 @@ class _AiCoachPromptDialogState extends State<_AiCoachPromptDialog> {
         await _recorder.cancel();
         return;
       }
-      setState(() => _recording = true);
+      _update(() => _recording = true);
       _recordingTimer = Timer(
         _maxRecordingDuration,
         () => unawaited(_transcribeRecording()),
       );
     } catch (error) {
       if (mounted) {
-        setState(() {
+        _update(() {
           _recording = false;
           _error = tx(
             'Nie udało się rozpocząć nagrywania: $error',
@@ -816,7 +832,7 @@ class _AiCoachPromptDialogState extends State<_AiCoachPromptDialog> {
     if (!mounted || !_recording || _transcribing) return;
     _recordingTimer?.cancel();
     final settings = context.read<SettingsStore>();
-    setState(() {
+    _update(() {
       _recording = false;
       _transcribing = true;
       _error = null;
@@ -839,10 +855,10 @@ class _AiCoachPromptDialogState extends State<_AiCoachPromptDialog> {
         text: transcript,
         selection: TextSelection.collapsed(offset: transcript.length),
       );
-      setState(() => _transcribing = false);
+      _update(() => _transcribing = false);
     } catch (error) {
       if (mounted) {
-        setState(() {
+        _update(() {
           _transcribing = false;
           _error = tx(
             'Nie udało się uzyskać transkrypcji AI: $error',
@@ -860,11 +876,17 @@ class _AiCoachPromptDialogState extends State<_AiCoachPromptDialog> {
     if (subscription != null) unawaited(subscription.cancel());
     unawaited(_recorder.dispose());
     _controller.dispose();
+    _revision.dispose();
     super.dispose();
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => ValueListenableBuilder<int>(
+    valueListenable: _revision,
+    builder: (context, _, _) => _buildDialog(context),
+  );
+
+  Widget _buildDialog(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     return AlertDialog(
       scrollable: true,
@@ -881,7 +903,6 @@ class _AiCoachPromptDialogState extends State<_AiCoachPromptDialog> {
               minLines: 1,
               maxLines: 3,
               textInputAction: TextInputAction.newline,
-              onChanged: (_) => setState(() {}),
               decoration: InputDecoration(
                 hintText: tx(
                   'np. zwolnij trochę, ciężko mi / zrób mocniejszy interwał',
@@ -952,12 +973,14 @@ class _AiCoachPromptDialogState extends State<_AiCoachPromptDialog> {
           onPressed: () => Navigator.pop(context),
           child: Text(tx('Anuluj', 'Cancel')),
         ),
-        FilledButton(
-          onPressed:
-              _controller.text.trim().isEmpty || _recording || _transcribing
-              ? null
-              : () => Navigator.pop(context, _controller.text.trim()),
-          child: Text(tx('Wyślij', 'Send')),
+        ValueListenableBuilder<TextEditingValue>(
+          valueListenable: _controller,
+          builder: (context, value, _) => FilledButton(
+            onPressed: value.text.trim().isEmpty || _recording || _transcribing
+                ? null
+                : () => Navigator.pop(context, value.text.trim()),
+            child: Text(tx('Wyślij', 'Send')),
+          ),
         ),
       ],
     );
@@ -1063,7 +1086,9 @@ class _LiveWorkoutStatsState extends State<_LiveWorkoutStats> {
                 children: [
                   Expanded(
                     child: _Hero(
-                      label: paused ? tx('PAUZA', 'PAUSED') : tx('CZAS', 'TIME'),
+                      label: paused
+                          ? tx('PAUZA', 'PAUSED')
+                          : tx('CZAS', 'TIME'),
                       value: fmtDuration(elapsed),
                       sub: remainingTotal != null
                           ? tx(
@@ -1319,11 +1344,14 @@ class _Metrics extends StatelessWidget {
         ),
       ),
     ];
-    final visibleTiles = firstRowOnly
-        ? tiles.take(3).toList()
-        : secondary
-        ? tiles.skip(3).toList()
-        : tiles;
+    final visibleTiles = <Widget>[];
+    final tileCount = tiles.length;
+    for (int i = 0; i < tileCount; ++i) {
+      if ((firstRowOnly && i < 3) ||
+          (!firstRowOnly && (!secondary || i >= 3))) {
+        visibleTiles.add(tiles[i]);
+      }
+    }
     return GridView(
       gridDelegate: compact
           ? const SliverGridDelegateWithFixedCrossAxisCount(

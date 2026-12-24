@@ -78,13 +78,9 @@ class FormattedAiText extends StatelessWidget {
         if (plain.isNotEmpty) spans.add(TextSpan(text: plain, style: base));
       }
       if (m[1] != null) {
-        spans.add(
-          TextSpan(text: m[1]!.trim(), style: bold),
-        );
+        spans.add(TextSpan(text: m[1]!.trim(), style: bold));
       } else if (m[2] != null) {
-        spans.add(
-          TextSpan(text: m[2]!.trim(), style: italic),
-        );
+        spans.add(TextSpan(text: m[2]!.trim(), style: italic));
       }
       last = m.end;
     }
@@ -112,11 +108,13 @@ class FormattedAiText extends StatelessWidget {
     );
     final italicStyle = baseStyle.copyWith(fontStyle: FontStyle.italic);
 
-    final lines = _normalize(text)
-        .split('\n')
-        .map((l) => l.trim())
-        .where((l) => l.isNotEmpty)
-        .toList();
+    final sourceLines = _normalize(text).split('\n');
+    final sourceLen = sourceLines.length;
+    final lines = <String>[];
+    for (int i = 0; i < sourceLen; ++i) {
+      final line = sourceLines[i].trim();
+      if (line.isNotEmpty) lines.add(line);
+    }
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -538,7 +536,11 @@ class _SampleLineChartState extends State<SampleLineChart> {
       _top = 1;
       return;
     }
-    final maxY = widget.values.reduce((a, b) => a > b ? a : b);
+    var maxY = widget.values[0];
+    final valueCount = widget.values.length;
+    for (int i = 1; i < valueCount; ++i) {
+      if (widget.values[i] > maxY) maxY = widget.values[i];
+    }
     final raw = maxY * 1.15 + 1;
     _step = _niceStep(raw / 4);
     _top = (raw / _step).ceil() * _step;
@@ -613,17 +615,23 @@ class _SampleLineChartState extends State<SampleLineChart> {
             ),
             lineTouchData: LineTouchData(
               touchTooltipData: LineTouchTooltipData(
-                getTooltipItems: (spots) => spots
-                    .map(
-                      (s) => LineTooltipItem(
-                        '${s.y.toStringAsFixed(1)} ${widget.unit}',
+                getTooltipItems: (spots) {
+                  final len = spots.length;
+                  final items = <LineTooltipItem>[];
+                  for (int i = 0; i < len; ++i) {
+                    final spot = spots[i];
+                    items.add(
+                      LineTooltipItem(
+                        '${spot.y.toStringAsFixed(1)} ${widget.unit}',
                         TextStyle(
                           color: widget.color,
                           fontWeight: FontWeight.w600,
                         ),
                       ),
-                    )
-                    .toList(),
+                    );
+                  }
+                  return items;
+                },
               ),
             ),
             lineBarsData: [
@@ -677,7 +685,10 @@ class PeriodBarChart extends StatelessWidget {
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final n = values.length;
-    final maxY = values.fold(0.0, (a, b) => b > a ? b : a);
+    var maxY = 0.0;
+    for (int i = 0; i < n; ++i) {
+      if (values[i] > maxY) maxY = values[i];
+    }
     final top = maxY <= 0 ? 1.0 : maxY * 1.2;
     final every = n > 20 ? 5 : (n > 12 ? 2 : 1);
     return RepaintBoundary(
@@ -695,11 +706,15 @@ class PeriodBarChart extends StatelessWidget {
                 barTouchData: BarTouchData(
                   touchTooltipData: BarTouchTooltipData(
                     getTooltipItem: (g, gi, rod, ri) {
-                      final label =
-                          (g.x >= 0 && g.x < labels.length) ? labels[g.x] : '';
+                      final label = (g.x >= 0 && g.x < labels.length)
+                          ? labels[g.x]
+                          : '';
                       return BarTooltipItem(
                         '$label\n${format(rod.toY)}',
-                        TextStyle(color: cs.primary, fontWeight: FontWeight.w600),
+                        TextStyle(
+                          color: cs.primary,
+                          fontWeight: FontWeight.w600,
+                        ),
                       );
                     },
                   ),

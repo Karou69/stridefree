@@ -73,6 +73,29 @@ bool _isRunWalk(String type) {
 // CSV (Strava "activities.csv" lub własny arkusz)
 // ---------------------------------------------------------------------------
 
+bool _rowHasNonEmptyCell(List<String> row) {
+  final len = row.length;
+  for (int i = 0; i < len; ++i) {
+    if (row[i].trim().isNotEmpty) return true;
+  }
+  return false;
+}
+
+@pragma('vm:prefer-inline')
+int _colonDuration(String value) {
+  var total = 0;
+  var start = 0;
+  final len = value.length;
+  for (int i = 0; i <= len; ++i) {
+    if (i == len || value.codeUnitAt(i) == 58) {
+      total =
+          total * 60 + (int.tryParse(value.substring(start, i).trim()) ?? 0);
+      start = i + 1;
+    }
+  }
+  return total;
+}
+
 List<List<String>> _csvRows(String text) {
   final nl = text.indexOf(RegExp(r'[\r\n]'));
   final firstLine = nl == -1 ? text : text.substring(0, nl);
@@ -106,14 +129,14 @@ List<List<String>> _csvRows(String text) {
       if (c == '\r' && i + 1 < text.length && text[i + 1] == '\n') i++;
       row.add(cell.toString());
       cell.clear();
-      if (row.any((e) => e.trim().isNotEmpty)) rows.add(row);
+      if (_rowHasNonEmptyCell(row)) rows.add(row);
       row = <String>[];
     } else {
       cell.write(c);
     }
   }
   row.add(cell.toString());
-  if (row.any((e) => e.trim().isNotEmpty)) rows.add(row);
+  if (_rowHasNonEmptyCell(row)) rows.add(row);
   return rows;
 }
 
@@ -133,24 +156,44 @@ double? _num(String? s) {
 int? _duration(String? s) {
   if (s == null || s.trim().isEmpty) return null;
   final v = s.trim();
-  if (v.contains(':')) {
-    final parts = v.split(':').map((e) => int.tryParse(e.trim()) ?? 0).toList();
-    var sec = 0;
-    for (final p in parts) {
-      sec = sec * 60 + p;
-    }
-    return sec;
-  }
+  if (v.contains(':')) return _colonDuration(v);
   return _num(v)?.round();
 }
 
 const _monthNames = {
-  'jan': 1, 'feb': 2, 'mar': 3, 'apr': 4, 'may': 5, 'jun': 6,
-  'jul': 7, 'aug': 8, 'sep': 9, 'oct': 10, 'nov': 11, 'dec': 12,
-  'sty': 1, 'lut': 2, 'kwi': 4, 'maj': 5, 'cze': 6, 'lip': 7,
-  'sie': 8, 'wrz': 9, 'paź': 10, 'lis': 11, 'gru': 12,
-  'oca': 1, 'şub': 2, 'nis': 4, 'haz': 6, 'tem': 7, 'ağu': 8,
-  'eyl': 9, 'eki': 10, 'kas': 11, 'ara': 12,
+  'jan': 1,
+  'feb': 2,
+  'mar': 3,
+  'apr': 4,
+  'may': 5,
+  'jun': 6,
+  'jul': 7,
+  'aug': 8,
+  'sep': 9,
+  'oct': 10,
+  'nov': 11,
+  'dec': 12,
+  'sty': 1,
+  'lut': 2,
+  'kwi': 4,
+  'maj': 5,
+  'cze': 6,
+  'lip': 7,
+  'sie': 8,
+  'wrz': 9,
+  'paź': 10,
+  'lis': 11,
+  'gru': 12,
+  'oca': 1,
+  'şub': 2,
+  'nis': 4,
+  'haz': 6,
+  'tem': 7,
+  'ağu': 8,
+  'eyl': 9,
+  'eki': 10,
+  'kas': 11,
+  'ara': 12,
 };
 
 final _dmyRegex = RegExp(
@@ -208,14 +251,31 @@ DateTime? parseFlexibleDate(String s) {
 ImportResult parseCsv(String text) {
   final rows = _csvRows(text);
   if (rows.length < 2) return ImportResult('CSV', []);
-  final header = rows.first.map((e) => e.trim().toLowerCase()).toList();
+  final rawHeader = rows[0];
+  final header = <String>[];
+  final headerLen = rawHeader.length;
+  for (int i = 0; i < headerLen; ++i) {
+    header.add(rawHeader[i].trim().toLowerCase());
+  }
   final isStrava =
       header.contains('activity date') && header.contains('activity type');
 
-  List<int> cols(List<String> names) => [
-    for (var i = 0; i < header.length; i++)
-      if (names.any((n) => header[i] == n || header[i].startsWith('$n '))) i,
-  ];
+  List<int> cols(List<String> names) {
+    final found = <int>[];
+    final nameCount = names.length;
+    for (int i = 0; i < headerLen; ++i) {
+      final value = header[i];
+      for (int j = 0; j < nameCount; ++j) {
+        final name = names[j];
+        if (value == name || value.startsWith('$name ')) {
+          found.add(i);
+          break;
+        }
+      }
+    }
+    return found;
+  }
+
   int? col(List<String> names) {
     final c = cols(names);
     return c.isEmpty ? null : c.first;
@@ -255,12 +315,7 @@ ImportResult parseCsv(String text) {
     'średnie tętno',
     'ortalama nabız',
   ]);
-  final cMaxHr = col([
-    'max heart rate',
-    'max hr',
-    'maks. tętno',
-    'maks nabız',
-  ]);
+  final cMaxHr = col(['max heart rate', 'max hr', 'maks. tętno', 'maks nabız']);
   final cMaxSpeed = col(['max speed', 'maks. prędkość']);
   final cElev = col(['elevation gain', 'wznios', 'przewyższenie', 'tırmanış']);
 
@@ -327,7 +382,9 @@ final _attrRegex = RegExp(r'(\w+)="([^"]*)"');
 final _appleDateRegex = RegExp(
   r'^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2}) ([+-]\d{2})(\d{2})$',
 );
-final _workoutTagRegex = RegExp(r'<Workout\s([^>]*?)(/>|>([\s\S]*?)</Workout>)');
+final _workoutTagRegex = RegExp(
+  r'<Workout\s([^>]*?)(/>|>([\s\S]*?)</Workout>)',
+);
 final _workoutStatsRegex = RegExp(r'<WorkoutStatistics\s([^>]*)/?>');
 
 String _unescapeXml(String s) {
@@ -517,8 +574,12 @@ Future<ImportResult> parseAppleHealthStream(Stream<String> chunks) async {
 // TCX / GPX
 // ---------------------------------------------------------------------------
 
-Iterable<XmlElement> _all(XmlNode n, String local) =>
-    n.descendants.whereType<XmlElement>().where((e) => e.name.local == local);
+@pragma('vm:prefer-inline')
+Iterable<XmlElement> _all(XmlNode n, String local) sync* {
+  for (final node in n.descendants) {
+    if (node is XmlElement && node.name.local == local) yield node;
+  }
+}
 
 String? _text(XmlElement e, String local) =>
     _all(e, local).firstOrNull?.innerText.trim();
@@ -530,7 +591,10 @@ List<WorkoutSession> parseTcx(String text) {
   for (final act in _all(doc, 'Activity')) {
     final sport = act.getAttribute('Sport') ?? 'Running';
     if (sport.toLowerCase() == 'biking') continue;
-    final laps = _all(act, 'Lap').toList();
+    final laps = <XmlElement>[];
+    for (final lap in _all(act, 'Lap')) {
+      laps.add(lap);
+    }
     if (laps.isEmpty) continue;
     final start = DateTime.tryParse(
       laps.first.getAttribute('StartTime') ?? _text(act, 'Id') ?? '',
@@ -582,16 +646,34 @@ List<WorkoutSession> parseTcx(String text) {
         nextSample += 5;
       }
     }
-    final validLapHr = hrAvgs.where((h) => h > 0).toList();
-    final validTpHr = hrs.where((h) => h > 0).toList();
-    final avgHrVal = validLapHr.isNotEmpty
-        ? (validLapHr.reduce((a, b) => a + b) / validLapHr.length).round()
-        : (validTpHr.isNotEmpty
-              ? (validTpHr.reduce((a, b) => a + b) / validTpHr.length).round()
-              : null);
-    final maxHrVal = maxHr > 0
-        ? maxHr
-        : (validTpHr.isNotEmpty ? validTpHr.reduce(max) : null);
+    var lapHrSum = 0;
+    var lapHrCount = 0;
+    for (int i = 0; i < hrAvgs.length; ++i) {
+      final value = hrAvgs[i];
+      if (value > 0) {
+        lapHrSum += value;
+        lapHrCount++;
+      }
+    }
+    var trackHrSum = 0;
+    var trackHrCount = 0;
+    var trackHrMax = 0;
+    for (int i = 0; i < hrs.length; ++i) {
+      final value = hrs[i];
+      if (value > 0) {
+        trackHrSum += value;
+        trackHrCount++;
+        if (value > trackHrMax) trackHrMax = value;
+      }
+    }
+    final avgHrVal = lapHrCount > 0
+        ? (lapHrSum / lapHrCount).round()
+        : (trackHrCount > 0 ? (trackHrSum / trackHrCount).round() : null);
+    final maxHrVal = maxHr > 0 ? maxHr : (trackHrCount > 0 ? trackHrMax : null);
+    var sampledMaxSpeed = 0.0;
+    for (int i = 0; i < speeds.length; ++i) {
+      if (speeds[i] > sampledMaxSpeed) sampledMaxSpeed = speeds[i];
+    }
 
     final km = m / 1000;
     final durSec = sec.round();
@@ -604,9 +686,7 @@ List<WorkoutSession> parseTcx(String text) {
         durationSec: durSec,
         distanceKm: km,
         kcal: kcal > 0 ? kcal : _estimateKcal(km, durSec),
-        maxSpeed: maxMs > 0
-            ? (maxMs * 3.6).clamp(0.0, 35.0)
-            : (speeds.isEmpty ? 0 : speeds.reduce(max)),
+        maxSpeed: maxMs > 0 ? (maxMs * 3.6).clamp(0.0, 35.0) : sampledMaxSpeed,
         avgHr: avgHrVal,
         maxHr: maxHrVal,
         speedSamples: speeds,
@@ -633,7 +713,10 @@ List<WorkoutSession> parseGpx(String text) {
   final out = <WorkoutSession>[];
   var seq = 0;
   for (final trk in _all(doc, 'trk')) {
-    final pts = _all(trk, 'trkpt').toList();
+    final pts = <XmlElement>[];
+    for (final point in _all(trk, 'trkpt')) {
+      pts.add(point);
+    }
     if (pts.length < 2) continue;
     DateTime? first, last, prevT;
     double dist = 0;
@@ -683,6 +766,14 @@ List<WorkoutSession> parseGpx(String text) {
     if (first == null || last == null) continue;
     final sec = last.difference(first).inSeconds;
     if (sec <= 0) continue;
+    var hrSum = 0;
+    var hrMax = 0;
+    final hrLen = hr.length;
+    for (int i = 0; i < hrLen; ++i) {
+      final value = hr[i];
+      hrSum += value;
+      if (value > hrMax) hrMax = value;
+    }
     final km = dist / 1000;
     out.add(
       WorkoutSession(
@@ -693,10 +784,8 @@ List<WorkoutSession> parseGpx(String text) {
         distanceKm: km,
         kcal: _estimateKcal(km, sec),
         maxSpeed: maxSpd,
-        avgHr: hr.isEmpty
-            ? null
-            : (hr.reduce((a, b) => a + b) / hr.length).round(),
-        maxHr: hr.isEmpty ? null : hr.reduce(max),
+        avgHr: hrLen == 0 ? null : (hrSum / hrLen).round(),
+        maxHr: hrLen == 0 ? null : hrMax,
         speedSamples: speeds,
         hrSamples: hrSamples,
         source: 'GPX',
@@ -714,14 +803,34 @@ String buildBackup({
   required List<WorkoutSession> sessions,
   required List<WorkoutProgram> programs,
   required Map<String, dynamic> settings,
-}) => const JsonEncoder.withIndent(' ').convert({
-  'app': 'StrideFree',
-  'version': 1,
-  'exported': DateTime.now().toIso8601String(),
-  'settings': settings,
-  'programs': programs.map((p) => p.toJson()).toList(),
-  'sessions': sessions.map((s) => s.toJson()).toList(),
-});
+}) {
+  final programCount = programs.length;
+  final programJson = List<Map<String, dynamic>>.filled(
+    programCount,
+    const <String, dynamic>{},
+    growable: false,
+  );
+  for (int i = 0; i < programCount; ++i) {
+    programJson[i] = programs[i].toJson();
+  }
+  final sessionCount = sessions.length;
+  final sessionJson = List<Map<String, dynamic>>.filled(
+    sessionCount,
+    const <String, dynamic>{},
+    growable: false,
+  );
+  for (int i = 0; i < sessionCount; ++i) {
+    sessionJson[i] = sessions[i].toJson();
+  }
+  return const JsonEncoder.withIndent(' ').convert({
+    'app': 'StrideFree',
+    'version': 1,
+    'exported': DateTime.now().toIso8601String(),
+    'settings': settings,
+    'programs': programJson,
+    'sessions': sessionJson,
+  });
+}
 
 ImportResult parseBackup(String text) {
   final j = jsonDecode(text);
@@ -733,20 +842,29 @@ ImportResult parseBackup(String text) {
       ),
     );
   }
+  final rawSessions = (j['sessions'] as List?) ?? const [];
+  final sessions = <WorkoutSession>[];
+  for (int i = 0; i < rawSessions.length; ++i) {
+    final entry = rawSessions[i];
+    sessions.add(
+      WorkoutSession.fromJson(Map<String, dynamic>.from(entry as Map)),
+    );
+  }
+  final rawPrograms = (j['programs'] as List?) ?? const [];
+  final programs = <WorkoutProgram>[];
+  for (int i = 0; i < rawPrograms.length; ++i) {
+    final entry = rawPrograms[i];
+    programs.add(
+      WorkoutProgram.fromJson(Map<String, dynamic>.from(entry as Map)),
+    );
+  }
+  final rawSettings = j['settings'];
   return ImportResult(
     tx('Kopia StrideFree', 'StrideFree backup'),
-    ((j['sessions'] as List?) ?? [])
-        .map(
-          (e) => WorkoutSession.fromJson(Map<String, dynamic>.from(e as Map)),
-        )
-        .toList(),
-    programs: ((j['programs'] as List?) ?? [])
-        .map(
-          (e) => WorkoutProgram.fromJson(Map<String, dynamic>.from(e as Map)),
-        )
-        .toList(),
-    settings: (j['settings'] is Map && (j['settings'] as Map).isNotEmpty)
-        ? (j['settings'] as Map).cast<String, dynamic>()
+    sessions,
+    programs: programs,
+    settings: rawSettings is Map && rawSettings.isNotEmpty
+        ? rawSettings.cast<String, dynamic>()
         : null,
   );
 }

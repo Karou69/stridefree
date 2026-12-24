@@ -26,9 +26,10 @@ String _fmtMetric(Metric m, double v) => switch (m) {
         ? '${(v / 60).toStringAsFixed(1)} ${tx('godz.', 'h')}'
         : '${v.round()} min',
   Metric.calories => '${v.round()} kcal',
-  Metric.count => isEn
-      ? '${v.round()} ${v.round() == 1 ? 'workout' : 'workouts'}'
-      : '${v.round()} ${plPlural(v.round(), 'trening', 'treningi', 'treningów')}',
+  Metric.count =>
+    isEn
+        ? '${v.round()} ${v.round() == 1 ? 'workout' : 'workouts'}'
+        : '${v.round()} ${plPlural(v.round(), 'trening', 'treningi', 'treningów')}',
 };
 
 class HistoryScreen extends StatefulWidget {
@@ -49,6 +50,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
   bool? _lastIsEn;
   PeriodStats? _cachedSt;
   PeriodStats? _cachedPrev;
+  final ValueNotifier<int> _uiRevision = ValueNotifier<int>(0);
 
   bool _aiBusy = false;
   String? _aiError;
@@ -60,6 +62,12 @@ class _HistoryScreenState extends State<HistoryScreen> {
     super.initState();
     _aiAdvice = prefs.getString('aiPeriodText') ?? '';
     _aiAdviceLabel = prefs.getString('aiPeriodLabel') ?? '';
+  }
+
+  @override
+  void dispose() {
+    _uiRevision.dispose();
+    super.dispose();
   }
 
   void _ensureStats(List<WorkoutSession> sessions, int revision) {
@@ -87,10 +95,9 @@ class _HistoryScreenState extends State<HistoryScreen> {
   }) async {
     final settings = context.read<SettingsStore>();
     final h = context.read<HistoryStore>();
-    setState(() {
-      _aiBusy = true;
-      _aiError = null;
-    });
+    _aiBusy = true;
+    _aiError = null;
+    _uiRevision.value++;
 
     try {
       final ctx = buildCompactAiContext(
@@ -116,12 +123,16 @@ class _HistoryScreenState extends State<HistoryScreen> {
 
       if (last30Days) {
         final d30 = DateTime.now().subtract(const Duration(days: 30));
-        final list = h.sessions.where((s) => !s.start.isBefore(d30)).toList();
         var sKm = 0.0, sKcal = 0.0;
         var sSec = 0;
+        var matchedCount = 0;
         double? topKm;
         final days = <int>{};
-        for (final item in list) {
+        final len = h.sessions.length;
+        for (int i = 0; i < len; ++i) {
+          final item = h.sessions[i];
+          if (item.start.isBefore(d30)) continue;
+          matchedCount++;
           sKm += item.distanceKm;
           sKcal += item.kcal;
           sSec += item.durationSec;
@@ -131,7 +142,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
           );
         }
         label = tx('Ostatnie 30 dni', 'Last 30 days');
-        count = list.length;
+        count = matchedCount;
         km = sKm;
         sec = sSec;
         kcal = sKcal;
@@ -171,23 +182,27 @@ class _HistoryScreenState extends State<HistoryScreen> {
       if (!mounted) return;
       prefs.setString('aiPeriodText', advice);
       prefs.setString('aiPeriodLabel', label);
-      setState(() {
-        _aiAdvice = advice;
-        _aiAdviceLabel = label;
-        _aiBusy = false;
-      });
+      _aiAdvice = advice;
+      _aiAdviceLabel = label;
+      _aiBusy = false;
+      _uiRevision.value++;
     } catch (e) {
       if (!mounted) return;
-      setState(() {
-        _aiError = e.toString().replaceFirst('Exception: ', '');
-        _aiBusy = false;
-      });
+      _aiError = e.toString().replaceFirst('Exception: ', '');
+      _aiBusy = false;
+      _uiRevision.value++;
     }
   }
 
   @override
-  Widget build(BuildContext context) {
-    final h = context.watch<HistoryStore>();
+  Widget build(BuildContext context) => ValueListenableBuilder<int>(
+    valueListenable: _uiRevision,
+    builder: (context, _, _) => _buildHistory(context),
+  );
+
+  Widget _buildHistory(BuildContext context) {
+    final revision = context.select<HistoryStore, int>((h) => h.revision);
+    final h = context.read<HistoryStore>();
     final rankingEnabled = context.select<SettingsStore, bool>(
       (s) => s.rankingEnabled,
     );
@@ -195,12 +210,18 @@ class _HistoryScreenState extends State<HistoryScreen> {
       (s) => s.runnerName,
     );
     final cs = Theme.of(context).colorScheme;
-    _ensureStats(h.sessions, h.revision);
+    _ensureStats(h.sessions, revision);
     final st = _cachedSt!;
     final prev = _cachedPrev;
-    final canGoBack =
-        period != Period.all &&
-        h.sessions.any((s) => s.start.isBefore(st.start));
+    var hasEarlierSession = false;
+    final sessionCount = h.sessions.length;
+    for (int i = 0; i < sessionCount; ++i) {
+      if (h.sessions[i].start.isBefore(st.start)) {
+        hasEarlierSession = true;
+        break;
+      }
+    }
+    final canGoBack = period != Period.all && hasEarlierSession;
     final best = h.longestRun;
     final league = rankingEnabled ? h.leagueInfo(runnerName) : null;
 
@@ -295,10 +316,11 @@ class _HistoryScreenState extends State<HistoryScreen> {
                     ],
                     showSelectedIcon: false,
                     selected: {period},
-                    onSelectionChanged: (v) => setState(() {
+                    onSelectionChanged: (v) {
                       period = v.first;
                       offset = 0;
-                    }),
+                      _uiRevision.value++;
+                    },
                   ),
                   const SizedBox(height: 8),
                   Card(
@@ -312,7 +334,10 @@ class _HistoryScreenState extends State<HistoryScreen> {
                               IconButton(
                                 icon: const Icon(Icons.chevron_left),
                                 onPressed: canGoBack
-                                    ? () => setState(() => offset--)
+                                    ? () {
+                                        offset--;
+                                        _uiRevision.value++;
+                                      }
                                     : null,
                               ),
                               Expanded(
@@ -329,7 +354,9 @@ class _HistoryScreenState extends State<HistoryScreen> {
                                       style: Theme.of(context)
                                           .textTheme
                                           .headlineSmall
-                                          ?.copyWith(fontWeight: FontWeight.w800),
+                                          ?.copyWith(
+                                            fontWeight: FontWeight.w800,
+                                          ),
                                     ),
                                     delta(st.total(metric)),
                                   ],
@@ -338,7 +365,10 @@ class _HistoryScreenState extends State<HistoryScreen> {
                               IconButton(
                                 icon: const Icon(Icons.chevron_right),
                                 onPressed: offset < 0
-                                    ? () => setState(() => offset++)
+                                    ? () {
+                                        offset++;
+                                        _uiRevision.value++;
+                                      }
                                     : null,
                               ),
                             ],
@@ -373,8 +403,10 @@ class _HistoryScreenState extends State<HistoryScreen> {
                                       Metric.count => tx('Liczba', 'Count'),
                                     }),
                                     selected: metric == m,
-                                    onSelected: (_) =>
-                                        setState(() => metric = m),
+                                    onSelected: (_) {
+                                      metric = m;
+                                      _uiRevision.value++;
+                                    },
                                   ),
                               ],
                             ),
@@ -676,7 +708,11 @@ class _SessionTile extends StatelessWidget {
   final WorkoutSession s;
   final HistoryStore h;
   final bool showRank;
-  const _SessionTile({required this.s, required this.h, required this.showRank});
+  const _SessionTile({
+    required this.s,
+    required this.h,
+    required this.showRank,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -766,6 +802,7 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
   late bool _applyLagShift;
   bool _aiBusy = false;
   String? _aiError;
+  final ValueNotifier<int> _detailRevision = ValueNotifier<int>(0);
   late List<double> _hrVals;
   late bool _hasHr;
   late List<({double speedKmh, double avgHr})> _speedVsHr;
@@ -778,12 +815,25 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
     _recomputeHrCharts();
   }
 
+  @override
+  void dispose() {
+    _detailRevision.dispose();
+    super.dispose();
+  }
+
   void _recomputeHrCharts() {
     final shiftedHrs = _applyLagShift
         ? alignOpticalHrSamples(_session.hrSamples, shiftSamples: 1)
         : _session.hrSamples;
-    _hrVals = shiftedHrs.map((e) => e.toDouble()).toList(growable: false);
-    _hasHr = _hrVals.any((v) => v > 0);
+    final len = shiftedHrs.length;
+    _hrVals = List<double>.filled(len, 0.0, growable: false);
+    var hasHr = false;
+    for (int i = 0; i < len; ++i) {
+      final value = shiftedHrs[i];
+      _hrVals[i] = value.toDouble();
+      if (value > 0) hasHr = true;
+    }
+    _hasHr = hasHr;
     _speedVsHr = _hasHr
         ? computeSpeedVsHr(
             _session.speedSamples,
@@ -796,10 +846,9 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
   Future<void> _analyzeWithAi() async {
     final settings = context.read<SettingsStore>();
     final history = context.read<HistoryStore>();
-    setState(() {
-      _aiBusy = true;
-      _aiError = null;
-    });
+    _aiBusy = true;
+    _aiError = null;
+    _detailRevision.value++;
     try {
       final ctx = buildCompactAiContext(
         history.sessions,
@@ -822,29 +871,36 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
       if (!mounted) return;
       final updated = _session.copyWith(aiSummary: text);
       history.updateSession(updated);
-      setState(() {
-        _session = updated;
-        _aiBusy = false;
-      });
+      _session = updated;
+      _aiBusy = false;
+      _detailRevision.value++;
     } catch (e) {
       if (!mounted) return;
-      setState(() {
-        _aiError = e.toString().replaceFirst('Exception: ', '');
-        _aiBusy = false;
-      });
+      _aiError = e.toString().replaceFirst('Exception: ', '');
+      _aiBusy = false;
+      _detailRevision.value++;
     }
   }
 
   Widget _tap(MetricDetail d, Widget child) => GestureDetector(
     behavior: HitTestBehavior.opaque,
-    onTap: () => setState(() => _activeDetail = d),
+    onTap: () {
+      _activeDetail = d;
+      _detailRevision.value++;
+    },
     child: child,
   );
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => ValueListenableBuilder<int>(
+    valueListenable: _detailRevision,
+    builder: (context, _, _) => _buildDetail(context),
+  );
+
+  Widget _buildDetail(BuildContext context) {
     final s = _session;
-    final settings = context.watch<SettingsStore>();
+    context.select<SettingsStore, int>((settings) => settings.revision);
+    final settings = context.read<SettingsStore>();
     final cs = Theme.of(context).colorScheme;
     final avgIncline = s.distanceKm >= 0.01
         ? s.elevationM / (s.distanceKm * 10)
@@ -896,7 +952,10 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
                   heightCm: settings.heightCm,
                   stepGoal: settings.stepGoal,
                   onSelectStepGoal: settings.setStepGoal,
-                  onClose: () => setState(() => _activeDetail = null),
+                  onClose: () {
+                    _activeDetail = null;
+                    _detailRevision.value++;
+                  },
                 ),
                 const SizedBox(height: 12),
               ] else
@@ -1062,7 +1121,10 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
                           label: Text(
                             _aiBusy
                                 ? tx('Analizowanie…', 'Analyzing…')
-                                : tx('Analizuj trening (AI)', 'Analyze with AI'),
+                                : tx(
+                                    'Analizuj trening (AI)',
+                                    'Analyze with AI',
+                                  ),
                           ),
                           onPressed: _aiBusy ? null : _analyzeWithAi,
                         ),
@@ -1102,12 +1164,15 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
                     ),
                     FilterChip(
                       visualDensity: VisualDensity.compact,
-                      label: Text(tx('Korekta opaski (-5 s)', 'Lag shift (-5s)')),
+                      label: Text(
+                        tx('Korekta opaski (-5 s)', 'Lag shift (-5s)'),
+                      ),
                       selected: _applyLagShift,
-                      onSelected: (v) => setState(() {
-                        _applyLagShift = v;
+                      onSelected: (value) {
+                        _applyLagShift = value;
                         _recomputeHrCharts();
-                      }),
+                        _detailRevision.value++;
+                      },
                     ),
                   ],
                 ),
@@ -1158,8 +1223,16 @@ class _SpeedVsHrChart extends StatelessWidget {
       minX -= 0.5;
       maxX += 0.5;
     }
-    var minY = points.map((p) => p.avgHr).reduce((a, b) => a < b ? a : b) - 8;
-    var maxY = points.map((p) => p.avgHr).reduce((a, b) => a > b ? a : b) + 8;
+    var minY = points[0].avgHr;
+    var maxY = minY;
+    final pointCount = points.length;
+    for (int i = 1; i < pointCount; ++i) {
+      final value = points[i].avgHr;
+      if (value < minY) minY = value;
+      if (value > maxY) maxY = value;
+    }
+    minY -= 8;
+    maxY += 8;
     if (maxY - minY < 10) {
       minY -= 5;
       maxY += 5;
@@ -1211,24 +1284,28 @@ class _SpeedVsHrChart extends StatelessWidget {
             ),
             lineTouchData: LineTouchData(
               touchTooltipData: LineTouchTooltipData(
-                getTooltipItems: (spots) => spots
-                    .map(
-                      (sp) => LineTooltipItem(
-                        '${sp.x.toStringAsFixed(1)} km/h → ${sp.y.round()} bpm',
+                getTooltipItems: (spots) {
+                  final len = spots.length;
+                  final items = <LineTooltipItem>[];
+                  for (int i = 0; i < len; ++i) {
+                    final spot = spots[i];
+                    items.add(
+                      LineTooltipItem(
+                        '${spot.x.toStringAsFixed(1)} km/h → ${spot.y.round()} bpm',
                         TextStyle(
                           color: cs.primary,
                           fontWeight: FontWeight.w600,
                         ),
                       ),
-                    )
-                    .toList(),
+                    );
+                  }
+                  return items;
+                },
               ),
             ),
             lineBarsData: [
               LineChartBarData(
-                spots: [
-                  for (final p in points) FlSpot(p.speedKmh, p.avgHr),
-                ],
+                spots: [for (final p in points) FlSpot(p.speedKmh, p.avgHr)],
                 isCurved: true,
                 preventCurveOverShooting: true,
                 color: Colors.orangeAccent,

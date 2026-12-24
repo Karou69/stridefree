@@ -12,6 +12,11 @@ import '../l10n.dart';
 
 enum ScanKind { treadmill, heartRate }
 
+final List<Guid> _kTreadmillServices = [ftmsService, ...fitshowServices];
+final List<Guid> _kWebServices = [ftmsService, ...fitshowServices, hrService];
+final List<Guid> _kHeartRateServices = [hrService];
+const List<Guid> _kNoServices = <Guid>[];
+
 Future<BluetoothDevice?> showScanSheet(BuildContext context, ScanKind kind) {
   return showModalBottomSheet<BluetoothDevice>(
     context: context,
@@ -30,15 +35,35 @@ class _ScanSheet extends StatefulWidget {
 }
 
 class _ScanSheetState extends State<_ScanSheet> {
-  List<ScanResult> results = [];
-  bool scanning = false;
-  bool showAll = false;
-  String? error;
+  final ValueNotifier<List<ScanResult>> _visibleResults =
+      ValueNotifier<List<ScanResult>>(<ScanResult>[]);
+  final ValueNotifier<bool> _scanning = ValueNotifier<bool>(false);
+  final ValueNotifier<bool> _showAll = ValueNotifier<bool>(false);
+  final ValueNotifier<String?> _error = ValueNotifier<String?>(null);
+  List<ScanResult> _rawResults = const <ScanResult>[];
   StreamSubscription? _sub, _scanSub;
 
   List<Guid> get services => widget.kind == ScanKind.treadmill
-      ? [ftmsService, ...fitshowServices]
-      : [hrService];
+      ? _kTreadmillServices
+      : _kHeartRateServices;
+
+  void _refreshResults(List<ScanResult> source) {
+    _rawResults = source;
+    final out = <ScanResult>[];
+    final len = source.length;
+    for (int i = 0; i < len; ++i) {
+      final result = source[i];
+      final named =
+          result.device.platformName.isNotEmpty ||
+          result.advertisementData.advName.isNotEmpty;
+      if ((_showAll.value || matchLabel(result) != null || kIsWeb) &&
+          (!_showAll.value || named)) {
+        out.add(result);
+      }
+    }
+    out.sort((a, b) => b.rssi.compareTo(a.rssi));
+    _visibleResults.value = out;
+  }
 
   String? matchLabel(ScanResult r) {
     final uu = r.advertisementData.serviceUuids;
@@ -55,7 +80,15 @@ class _ScanSheetState extends State<_ScanSheet> {
                 ? r.device.platformName
                 : r.advertisementData.advName)
             .toUpperCase();
-    if (fitshowServices.any(uu.contains) || n.startsWith('FS-')) {
+    var isFitShow = false;
+    final fitShowLen = fitshowServices.length;
+    for (int i = 0; i < fitShowLen; ++i) {
+      if (uu.contains(fitshowServices[i])) {
+        isFitShow = true;
+        break;
+      }
+    }
+    if (isFitShow || n.startsWith('FS-')) {
       return tx('Protokół FitShow', 'FitShow protocol');
     }
     return null;
@@ -64,25 +97,21 @@ class _ScanSheetState extends State<_ScanSheet> {
   @override
   void initState() {
     super.initState();
-    _sub = FlutterBluePlus.scanResults.listen((r) {
-      if (mounted) setState(() => results = r);
-    });
-    _scanSub = FlutterBluePlus.isScanning.listen((s) {
-      if (mounted) setState(() => scanning = s);
+    _sub = FlutterBluePlus.scanResults.listen(_refreshResults);
+    _scanSub = FlutterBluePlus.isScanning.listen((value) {
+      if (mounted) _scanning.value = value;
     });
     _start();
   }
 
   Future<void> _start() async {
-    setState(() => error = null);
+    _error.value = null;
     try {
       if (!await FlutterBluePlus.isSupported) {
         if (!mounted) return;
-        setState(
-          () => error = tx(
-            'To urządzenie nie obsługuje Bluetooth LE.',
-            'This device does not support Bluetooth LE.',
-          ),
+        _error.value = tx(
+          'To urządzenie nie obsługuje Bluetooth LE.',
+          'This device does not support Bluetooth LE.',
         );
         return;
       }
@@ -94,43 +123,38 @@ class _ScanSheetState extends State<_ScanSheet> {
       }
       if (!kIsWeb) {
         final st = await FlutterBluePlus.adapterState
-            .where((s) => s != BluetoothAdapterState.unknown)
-            .first
+            .firstWhere((s) => s != BluetoothAdapterState.unknown)
             .timeout(
               const Duration(seconds: 3),
               onTimeout: () => BluetoothAdapterState.unknown,
             );
         if (!mounted) return;
         if (st != BluetoothAdapterState.on) {
-          setState(
-            () => error = tx(
-              'Bluetooth jest wyłączony lub brak uprawnień. Włącz Bluetooth i przyznaj uprawnienie „Urządzenia w pobliżu”.',
-              'Bluetooth is off or permission was denied. Please turn it on.',
-            ),
+          _error.value = tx(
+            'Bluetooth jest wyłączony lub brak uprawnień. Włącz Bluetooth i przyznaj uprawnienie „Urządzenia w pobliżu”.',
+            'Bluetooth is off or permission was denied. Please turn it on.',
           );
           return;
         }
       }
       await FlutterBluePlus.startScan(
-        withServices: showAll ? [] : services,
-        webOptionalServices: [ftmsService, ...fitshowServices, hrService],
+        withServices: _showAll.value ? _kNoServices : services,
+        webOptionalServices: _kWebServices,
         androidScanMode: AndroidScanMode.balanced,
         timeout: const Duration(seconds: 8),
       );
     } catch (e) {
       if (!mounted) return;
       final msg = e.toString();
-      setState(
-        () => error = msg.contains('BLUETOOTH_SCAN')
-            ? tx(
-                'Brak uprawnienia Bluetooth. Wejdź w Ustawienia telefonu → Aplikacje → StrideFree → Uprawnienia i włącz „Urządzenia w pobliżu”.',
-                'Bluetooth permission missing. Enable Nearby devices in App Settings.',
-              )
-            : tx(
-                'Nie udało się rozpocząć skanowania: $e',
-                'Could not start scan: $e',
-              ),
-      );
+      _error.value = msg.contains('BLUETOOTH_SCAN')
+          ? tx(
+              'Brak uprawnienia Bluetooth. Wejdź w Ustawienia telefonu → Aplikacje → StrideFree → Uprawnienia i włącz „Urządzenia w pobliżu”.',
+              'Bluetooth permission missing. Enable Nearby devices in App Settings.',
+            )
+          : tx(
+              'Nie udało się rozpocząć skanowania: $e',
+              'Could not start scan: $e',
+            );
     }
   }
 
@@ -141,27 +165,20 @@ class _ScanSheetState extends State<_ScanSheet> {
     if (FlutterBluePlus.isScanningNow) {
       FlutterBluePlus.stopScan();
     }
+    _visibleResults.dispose();
+    _scanning.dispose();
+    _showAll.dispose();
+    _error.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    final list =
-        results
-            .where((r) => showAll || matchLabel(r) != null || kIsWeb)
-            .where(
-              (r) =>
-                  !showAll ||
-                  r.device.platformName.isNotEmpty ||
-                  r.advertisementData.advName.isNotEmpty,
-            )
-            .toList()
-          ..sort((a, b) => b.rssi.compareTo(a.rssi));
-    final title = widget.kind == ScanKind.treadmill
+    final treadmill = widget.kind == ScanKind.treadmill;
+    final title = treadmill
         ? tx('Znajdź bieżnię', 'Find treadmill')
         : tx('Znajdź czujnik tętna', 'Find heart-rate strap');
-
     return SafeArea(
       child: SizedBox(
         height: MediaQuery.of(context).size.height * 0.7,
@@ -170,7 +187,7 @@ class _ScanSheetState extends State<_ScanSheet> {
             ListTile(
               title: Text(title, style: Theme.of(context).textTheme.titleLarge),
               subtitle: Text(
-                widget.kind == ScanKind.treadmill
+                treadmill
                     ? tx(
                         'Włącz bieżnię. Obsługiwane są bieżnie z modułami FTMS lub FitShow.',
                         'Turn on the treadmill. Treadmills with FTMS or FitShow modules are supported.',
@@ -180,85 +197,118 @@ class _ScanSheetState extends State<_ScanSheet> {
                         'Put on your chest strap or turn on heart-rate broadcast on your watch.',
                       ),
               ),
-              trailing: scanning
-                  ? const SizedBox(
-                      width: 24,
-                      height: 24,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : IconButton(
-                      icon: const Icon(Icons.refresh),
-                      onPressed: _start,
-                    ),
-            ),
-            SwitchListTile(
-              dense: true,
-              title: Text(
-                tx(
-                  'Pokaż wszystkie urządzenia Bluetooth',
-                  'Show all Bluetooth devices',
-                ),
-              ),
-              subtitle: Text(
-                tx(
-                  'Włącz, jeśli Twojej bieżni nie ma na liście',
-                  'Turn on if your treadmill is not listed',
-                ),
-              ),
-              value: showAll,
-              onChanged: (v) async {
-                setState(() => showAll = v);
-                if (FlutterBluePlus.isScanningNow) {
-                  await FlutterBluePlus.stopScan();
-                }
-                _start();
-              },
-            ),
-            if (error != null)
-              Padding(
-                padding: const EdgeInsets.all(16),
-                child: Text(error!, style: TextStyle(color: cs.error)),
-              ),
-            Expanded(
-              child: list.isEmpty
-                  ? Center(
-                      child: Text(
-                        scanning
-                            ? tx('Wyszukiwanie…', 'Searching…')
-                            : tx('Nie znaleziono urządzeń', 'No devices found'),
-                        style: TextStyle(color: cs.onSurfaceVariant),
+              trailing: ValueListenableBuilder<bool>(
+                valueListenable: _scanning,
+                builder: (context, scanning, _) => scanning
+                    ? const SizedBox(
+                        width: 24,
+                        height: 24,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : IconButton(
+                        icon: const Icon(Icons.refresh),
+                        onPressed: _start,
                       ),
-                    )
-                  : ListView.builder(
-                      itemCount: list.length,
-                      itemBuilder: (_, i) {
-                        final r = list[i];
-                        final name = r.device.platformName.isNotEmpty
-                            ? r.device.platformName
-                            : (r.advertisementData.advName.isNotEmpty
-                                  ? r.advertisementData.advName
-                                  : r.device.remoteId.str);
-                        final label = matchLabel(r);
-                        final isMatch = label != null;
-                        return ListTile(
-                          leading: Icon(
-                            widget.kind == ScanKind.treadmill
-                                ? Icons.directions_run
-                                : Icons.favorite,
-                            color: isMatch ? cs.primary : cs.onSurfaceVariant,
-                          ),
-                          title: Text(name),
-                          subtitle: Text(label ?? r.device.remoteId.str),
-                          trailing: Text('${r.rssi} dBm'),
-                          onTap: () async {
-                            if (FlutterBluePlus.isScanningNow) {
-                              await FlutterBluePlus.stopScan();
-                            }
-                            if (context.mounted) Navigator.pop(context, r.device);
-                          },
-                        );
-                      },
+              ),
+            ),
+            ValueListenableBuilder<bool>(
+              valueListenable: _showAll,
+              builder: (context, showAll, _) => SwitchListTile(
+                dense: true,
+                title: Text(
+                  tx(
+                    'Pokaż wszystkie urządzenia Bluetooth',
+                    'Show all Bluetooth devices',
+                  ),
+                ),
+                subtitle: Text(
+                  tx(
+                    'Włącz, jeśli Twojej bieżni nie ma na liście',
+                    'Turn on if your treadmill is not listed',
+                  ),
+                ),
+                value: showAll,
+                onChanged: (value) async {
+                  _showAll.value = value;
+                  _refreshResults(_rawResults);
+                  if (FlutterBluePlus.isScanningNow) {
+                    await FlutterBluePlus.stopScan();
+                  }
+                  _start();
+                },
+              ),
+            ),
+            ValueListenableBuilder<String?>(
+              valueListenable: _error,
+              builder: (context, error, _) => error == null
+                  ? const SizedBox.shrink()
+                  : Padding(
+                      padding: const EdgeInsets.all(16),
+                      child: Text(error, style: TextStyle(color: cs.error)),
                     ),
+            ),
+            Expanded(
+              child: ValueListenableBuilder<List<ScanResult>>(
+                valueListenable: _visibleResults,
+                builder: (context, list, _) => list.isEmpty
+                    ? ValueListenableBuilder<bool>(
+                        valueListenable: _scanning,
+                        builder: (context, scanning, _) => Center(
+                          child: Text(
+                            scanning
+                                ? tx('Wyszukiwanie…', 'Searching…')
+                                : tx(
+                                    'Nie znaleziono urządzeń',
+                                    'No devices found',
+                                  ),
+                            style: TextStyle(color: cs.onSurfaceVariant),
+                          ),
+                        ),
+                      )
+                    : CustomScrollView(
+                        slivers: [
+                          SliverList.builder(
+                            itemCount: list.length,
+                            addAutomaticKeepAlives: false,
+                            addRepaintBoundaries: true,
+                            itemBuilder: (context, i) {
+                              final result = list[i];
+                              final device = result.device;
+                              final advertised =
+                                  result.advertisementData.advName;
+                              final name = device.platformName.isNotEmpty
+                                  ? device.platformName
+                                  : advertised.isNotEmpty
+                                  ? advertised
+                                  : device.remoteId.str;
+                              final label = matchLabel(result);
+                              final matched = label != null;
+                              return ListTile(
+                                leading: Icon(
+                                  treadmill
+                                      ? Icons.directions_run
+                                      : Icons.favorite,
+                                  color: matched
+                                      ? cs.primary
+                                      : cs.onSurfaceVariant,
+                                ),
+                                title: Text(name),
+                                subtitle: Text(label ?? device.remoteId.str),
+                                trailing: Text('${result.rssi} dBm'),
+                                onTap: () async {
+                                  if (FlutterBluePlus.isScanningNow) {
+                                    await FlutterBluePlus.stopScan();
+                                  }
+                                  if (context.mounted) {
+                                    Navigator.pop(context, device);
+                                  }
+                                },
+                              );
+                            },
+                          ),
+                        ],
+                      ),
+              ),
             ),
           ],
         ),

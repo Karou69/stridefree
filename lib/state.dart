@@ -22,14 +22,34 @@ import 'ranking.dart';
 
 late SharedPreferences prefs;
 
-String _encodeHistoryJson(List<WorkoutSession> list) =>
-    jsonEncode(list.map((s) => s.toJson()).toList());
+@pragma('vm:align-loops')
+String _encodeHistoryJson(List<WorkoutSession> list) {
+  final len = list.length;
+  final serialized = List<Map<String, dynamic>>.filled(
+    len,
+    const <String, dynamic>{},
+    growable: false,
+  );
+  for (int i = 0; i < len; ++i) {
+    serialized[i] = list[i].toJson();
+  }
+  return jsonEncode(serialized);
+}
 
 Future<String> _encodeHistoryInIsolate(List<WorkoutSession> snapshot) =>
     Isolate.run(() => _encodeHistoryJson(snapshot));
 
 // ---------------------------------------------------------------------------
 class SettingsStore extends ChangeNotifier {
+  int _revision = 0;
+  int get revision => _revision;
+
+  @override
+  void notifyListeners() {
+    _revision++;
+    super.notifyListeners();
+  }
+
   double weightKg = prefs.getDouble('weight') ?? 75;
   double heightCm = prefs.getDouble('height') ?? 170;
   int age = prefs.getInt('age') ?? 30;
@@ -420,26 +440,44 @@ class SettingsStore extends ChangeNotifier {
 
 // ---------------------------------------------------------------------------
 class ProgramStore extends ChangeNotifier {
+  int _revision = 0;
+  int get revision => _revision;
+
+  @override
+  void notifyListeners() {
+    _revision++;
+    super.notifyListeners();
+  }
+
   final List<WorkoutProgram> custom = [];
 
   ProgramStore() {
     final raw = prefs.getString('programs');
     if (raw != null) {
-      custom.addAll(
-        (jsonDecode(raw) as List).map(
-          (e) => WorkoutProgram.fromJson(Map<String, dynamic>.from(e as Map)),
-        ),
-      );
+      final decoded = jsonDecode(raw) as List;
+      final len = decoded.length;
+      for (int i = 0; i < len; ++i) {
+        final entry = decoded[i];
+        custom.add(
+          WorkoutProgram.fromJson(Map<String, dynamic>.from(entry as Map)),
+        );
+      }
     }
   }
 
   List<WorkoutProgram> get all => [...builtInPrograms, ...custom];
 
   void _save() {
-    prefs.setString(
-      'programs',
-      jsonEncode(custom.map((p) => p.toJson()).toList()),
+    final len = custom.length;
+    final serialized = List<Map<String, dynamic>>.filled(
+      len,
+      const <String, dynamic>{},
+      growable: false,
     );
+    for (int i = 0; i < len; ++i) {
+      serialized[i] = custom[i].toJson();
+    }
+    prefs.setString('programs', jsonEncode(serialized));
     notifyListeners();
   }
 
@@ -494,11 +532,14 @@ class HistoryStore extends ChangeNotifier {
   HistoryStore() {
     final raw = prefs.getString('history');
     if (raw != null) {
-      sessions.addAll(
-        (jsonDecode(raw) as List).map(
-          (e) => WorkoutSession.fromJson(Map<String, dynamic>.from(e as Map)),
-        ),
-      );
+      final decoded = jsonDecode(raw) as List;
+      final len = decoded.length;
+      for (int i = 0; i < len; ++i) {
+        final entry = decoded[i];
+        sessions.add(
+          WorkoutSession.fromJson(Map<String, dynamic>.from(entry as Map)),
+        );
+      }
       sessions.sort((a, b) => b.start.compareTo(a.start));
     }
   }
@@ -877,7 +918,8 @@ class WorkoutController extends ChangeNotifier {
     f[FSlot.progress] = progress ?? 0;
     if (h != null && h > 0) f[FSlot.hr] = h.toDouble();
     _core.commit(
-      flags: flags |
+      flags:
+          flags |
           (state == RunState.running
               ? RunFlags.running
               : state == RunState.paused
@@ -954,11 +996,7 @@ class WorkoutController extends ChangeNotifier {
 
   void _notify() {
     if (!_disposed) {
-      _publishTelemetry(
-        v: speed,
-        h: hr,
-        inclineNow: incline,
-      );
+      _publishTelemetry(v: speed, h: hr, inclineNow: incline);
       notifyListeners();
     }
   }
@@ -2058,8 +2096,9 @@ class WorkoutController extends ChangeNotifier {
                 maxHr: settings.maxHr,
                 targetHrCeiling: (settings.maxHr * 0.85).round(),
                 elapsedSec: snap.durationSec,
-                targetDurationSec:
-                    snap.durationSec > 0 ? snap.durationSec : 1800,
+                targetDurationSec: snap.durationSec > 0
+                    ? snap.durationSec
+                    : 1800,
                 presetIndex: 0,
                 supportsIncline: t?.supportsIncline ?? false,
                 manualIncline: settings.manualInclineEnabled,

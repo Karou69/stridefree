@@ -34,6 +34,16 @@ class TfLiteCoach {
   late List<double> _b2;
   late List<List<double>> _w3;
   late List<double> _b3;
+  final List<double> _features = List<double>.filled(_inputLen, 0.0);
+  final List<double> _h1Scratch = List<double>.filled(_h1Len, 0.0);
+  final List<double> _h2Scratch = List<double>.filled(_h2Len, 0.0);
+  final List<double> _outScratch = List<double>.filled(_outputLen, 0.0);
+  final List<double> _dh1Scratch = List<double>.filled(_h1Len, 0.0);
+  final List<double> _dh2Scratch = List<double>.filled(_h2Len, 0.0);
+  late final List<List<double>> _tfliteInput = [_features];
+  late final List<List<double>> _tfliteOutput = [
+    List<double>.filled(_outputLen, 0.0),
+  ];
   int _samplesCount = 0;
 
   static Future<TfLiteCoach> load() async {
@@ -78,6 +88,7 @@ class TfLiteCoach {
   bool get isLoaded => true;
   int get samplesCount => _samplesCount;
 
+  @pragma('vm:prefer-inline')
   List<double> _buildFeatures({
     required double currentSpeed,
     required double defaultCruise,
@@ -92,30 +103,31 @@ class TfLiteCoach {
     required bool manualIncline,
   }) {
     final curHr = (hr ?? 120).toDouble();
-    return <double>[
-      (currentSpeed / 20.0).clamp(0.0, 1.5),
-      (defaultCruise / 20.0).clamp(0.0, 1.5),
-      (curHr / 220.0).clamp(0.0, 1.2),
-      (hrTrendBpmPerMin / 10.0).clamp(-1.0, 1.0),
-      (maxHr / 220.0).clamp(0.4, 1.2),
-      (targetHrCeiling / 220.0).clamp(0.4, 1.2),
-      (elapsedSec / 3600.0).clamp(0.0, 2.0),
-      (targetDurationSec / 3600.0).clamp(0.0, 2.0),
-      (presetIndex / 5.0).clamp(0.0, 1.0),
-      supportsIncline ? 1.0 : 0.0,
-      manualIncline ? 1.0 : 0.0,
-      (curHr / math.max(100, maxHr)).clamp(0.0, 1.2),
-      ((targetHrCeiling - curHr) / 50.0).clamp(-1.0, 1.0),
-      ((currentSpeed - defaultCruise) / 5.0).clamp(-1.0, 1.0),
-      targetDurationSec > 0
-          ? (elapsedSec / targetDurationSec).clamp(0.0, 1.5)
-          : 0.0,
-      1.0, // bias feature
-    ];
+    final features = _features;
+    features[0] = (currentSpeed / 20.0).clamp(0.0, 1.5);
+    features[1] = (defaultCruise / 20.0).clamp(0.0, 1.5);
+    features[2] = (curHr / 220.0).clamp(0.0, 1.2);
+    features[3] = (hrTrendBpmPerMin / 10.0).clamp(-1.0, 1.0);
+    features[4] = (maxHr / 220.0).clamp(0.4, 1.2);
+    features[5] = (targetHrCeiling / 220.0).clamp(0.4, 1.2);
+    features[6] = (elapsedSec / 3600.0).clamp(0.0, 2.0);
+    features[7] = (targetDurationSec / 3600.0).clamp(0.0, 2.0);
+    features[8] = (presetIndex / 5.0).clamp(0.0, 1.0);
+    features[9] = supportsIncline ? 1.0 : 0.0;
+    features[10] = manualIncline ? 1.0 : 0.0;
+    features[11] = (curHr / math.max(100, maxHr)).clamp(0.0, 1.2);
+    features[12] = ((targetHrCeiling - curHr) / 50.0).clamp(-1.0, 1.0);
+    features[13] = ((currentSpeed - defaultCruise) / 5.0).clamp(-1.0, 1.0);
+    features[14] = targetDurationSec > 0
+        ? (elapsedSec / targetDurationSec).clamp(0.0, 1.5)
+        : 0.0;
+    features[15] = 1.0;
+    return features;
   }
 
+  @pragma('vm:align-loops')
   (List<double>, List<double>, List<double>) _forward(List<double> x) {
-    final h1 = List<double>.filled(_h1Len, 0.0);
+    final h1 = _h1Scratch;
     for (int j = 0; j < _h1Len; j++) {
       double s = _b1[j];
       for (int i = 0; i < _inputLen; i++) {
@@ -124,7 +136,7 @@ class TfLiteCoach {
       h1[j] = s > 0 ? s : 0.0; // ReLU
     }
 
-    final h2 = List<double>.filled(_h2Len, 0.0);
+    final h2 = _h2Scratch;
     for (int j = 0; j < _h2Len; j++) {
       double s = _b2[j];
       for (int i = 0; i < _h1Len; i++) {
@@ -133,7 +145,7 @@ class TfLiteCoach {
       h2[j] = s > 0 ? s : 0.0; // ReLU
     }
 
-    final out = List<double>.filled(_outputLen, 0.0);
+    final out = _outScratch;
     for (int j = 0; j < _outputLen; j++) {
       double s = _b3[j];
       for (int i = 0; i < _h2Len; i++) {
@@ -177,9 +189,8 @@ class TfLiteCoach {
 
     if (_interpreter != null) {
       try {
-        final tfliteOut = [List<double>.filled(_outputLen, 0.0)];
-        _interpreter.run([features], tfliteOut);
-        delta = ((delta + tfliteOut[0][0]) * 0.5).clamp(-2.0, 2.0);
+        _interpreter.run(_tfliteInput, _tfliteOutput);
+        delta = ((delta + _tfliteOutput[0][0]) * 0.5).clamp(-2.0, 2.0);
       } catch (_) {}
     }
 
@@ -195,6 +206,7 @@ class TfLiteCoach {
   }
 
   /// Uczy sieć MLP metodą wstecznej propagacji (backpropagation).
+  @pragma('vm:align-loops')
   void learn({
     required double currentSpeed,
     required double defaultCruise,
@@ -228,7 +240,7 @@ class TfLiteCoach {
     const lr = 0.005;
 
     // Gradient warstwy wyjściowej (tylko wyjście 0: speedDelta)
-    final dh2 = List<double>.filled(_h2Len, 0.0);
+    final dh2 = _dh2Scratch;
     _b3[0] = (_b3[0] - lr * errOut).clamp(-5.0, 5.0);
     for (int i = 0; i < _h2Len; i++) {
       dh2[i] = errOut * _w3[i][0];
@@ -236,7 +248,8 @@ class TfLiteCoach {
     }
 
     // Gradient warstwy ukrytej 2 (ReLU)
-    final dh1 = List<double>.filled(_h1Len, 0.0);
+    final dh1 = _dh1Scratch;
+    dh1.fillRange(0, _h1Len, 0.0);
     for (int j = 0; j < _h2Len; j++) {
       if (h2[j] <= 0) continue;
       final g = dh2[j];
@@ -262,14 +275,14 @@ class TfLiteCoach {
   }
 
   Map<String, dynamic> toJson() => {
-        'w1': _w1,
-        'b1': _b1,
-        'w2': _w2,
-        'b2': _b2,
-        'w3': _w3,
-        'b3': _b3,
-        'samples': _samplesCount,
-      };
+    'w1': _w1,
+    'b1': _b1,
+    'w2': _w2,
+    'b2': _b2,
+    'w3': _w3,
+    'b3': _b3,
+    'samples': _samplesCount,
+  };
 
   void importJson(Map<String, dynamic> json) {
     List<List<double>>? parseMat(dynamic raw, int r, int c) {
