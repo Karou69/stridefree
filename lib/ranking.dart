@@ -182,14 +182,21 @@ class LiveRaceEngine {
     _user = user;
     runners.add(user);
 
-    final validHist = history
-        .where((s) => s.durationSec >= 120 && s.avgSpeed >= 2.0)
-        .toList();
+    final validHist = <WorkoutSession>[];
+    final historyLen = history.length;
+    for (int i = 0; i < historyLen; ++i) {
+      final session = history[i];
+      if (session.durationSec >= 120 && session.avgSpeed >= 2.0) {
+        validHist.add(session);
+      }
+    }
     if ((includeGhosts || difficulty == RaceDifficulty.ghostsOnly) &&
         validHist.isNotEmpty) {
       WorkoutSession? pr;
-      for (final s in validHist) {
-        if (pr == null || s.avgSpeed > pr.avgSpeed) pr = s;
+      final validLen = validHist.length;
+      for (int i = 0; i < validLen; ++i) {
+        final session = validHist[i];
+        if (pr == null || session.avgSpeed > pr.avgSpeed) pr = session;
       }
       if (pr != null) {
         runners.add(
@@ -218,9 +225,12 @@ class LiveRaceEngine {
           ),
         );
       }
-      final avgAll =
-          validHist.take(10).fold(0.0, (a, s) => a + s.avgSpeed) /
-          validHist.take(10).length;
+      final avgCount = validHist.length < 10 ? validHist.length : 10;
+      var avgSum = 0.0;
+      for (int i = 0; i < avgCount; ++i) {
+        avgSum += validHist[i].avgSpeed;
+      }
+      final avgAll = avgSum / avgCount;
       runners.add(
         RaceRunner(
           id: 'ghost_avg',
@@ -235,9 +245,13 @@ class LiveRaceEngine {
     if (difficulty != RaceDifficulty.ghostsOnly) {
       double meanSpd, stdDev, minSpd, maxSpd;
       if (difficulty == RaceDifficulty.auto) {
-        final recent = validHist.take(8).toList();
-        final anchor = recent.isNotEmpty
-            ? recent.fold(0.0, (a, s) => a + s.avgSpeed) / recent.length
+        final recentCount = validHist.length < 8 ? validHist.length : 8;
+        var recentSum = 0.0;
+        for (int i = 0; i < recentCount; ++i) {
+          recentSum += validHist[i].avgSpeed;
+        }
+        final anchor = recentCount > 0
+            ? recentSum / recentCount
             : (initialSpeedKmh >= 3.5 ? initialSpeedKmh : 7.5);
         meanSpd = anchor.clamp(3.2, 16.0).toDouble();
         stdDev = math.max(0.75, meanSpd * 0.12).toDouble();
@@ -322,13 +336,7 @@ class LiveRaceEngine {
       f[FSlot.runnerDist + slot] += spd / 3.6 * dt;
     }
 
-    _core.raceStep(
-      dt,
-      elapsedSec,
-      _nativeCount,
-      userDistanceM,
-      userSpeedKmh,
-    );
+    _core.raceStep(dt, elapsedSec, _nativeCount, userDistanceM, userSpeedKmh);
 
     for (var i = 1; i < _runners.length && i - 1 < _nativeCount; i++) {
       final slot = i - 1;
@@ -408,10 +416,15 @@ List<DistancePr> computeDistancePrs(List<WorkoutSession> sessions) {
 
       int? splitSec;
       if (s.speedSamples.length >= 4) {
-        final rawMeters = [
-          for (final spd in s.speedSamples) (spd > 0 ? spd / 3.6 * 5.0 : 0.0),
-        ];
-        final rawTotal = rawMeters.fold(0.0, (a, b) => a + b);
+        final sampleCount = s.speedSamples.length;
+        final rawMeters = List<double>.filled(sampleCount, 0.0);
+        var rawTotal = 0.0;
+        for (int i = 0; i < sampleCount; ++i) {
+          final speed = s.speedSamples[i];
+          final meters = speed > 0 ? speed / 3.6 * 5.0 : 0.0;
+          rawMeters[i] = meters;
+          rawTotal += meters;
+        }
         final scale = rawTotal > 10 ? (s.distanceKm * 1000.0 / rawTotal) : 1.0;
 
         var left = 0;
@@ -847,7 +860,11 @@ class LiveRankingDetail extends StatelessWidget {
         shownIndices.add(2);
       }
     }
-    final sortedIndices = shownIndices.toList()..sort();
+    final sortedIndices = <int>[];
+    for (final index in shownIndices) {
+      sortedIndices.add(index);
+    }
+    sortedIndices.sort();
 
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -1061,10 +1078,14 @@ class LeaderboardScreen extends StatelessWidget {
     final cs = Theme.of(context).colorScheme;
     final league = computeLeagueInfo(sessions, userName: userName);
     final prs = computeDistancePrs(sessions);
-    final raced = sessions
-        .where((s) => s.rankPlace != null && s.rankTotal != null)
-        .take(5)
-        .toList();
+    final raced = <WorkoutSession>[];
+    final sessionCount = sessions.length;
+    for (int i = 0; i < sessionCount && raced.length < 5; ++i) {
+      final session = sessions[i];
+      if (session.rankPlace != null && session.rankTotal != null) {
+        raced.add(session);
+      }
+    }
 
     return Scaffold(
       appBar: AppBar(title: Text(tx('Ranking i Liga', 'Ranking & League'))),

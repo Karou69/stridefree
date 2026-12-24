@@ -15,7 +15,8 @@ class ProgramsScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final store = context.watch<ProgramStore>();
+    context.select<ProgramStore, int>((store) => store.revision);
+    final store = context.read<ProgramStore>();
     final builtIn = builtInPrograms;
     return Scaffold(
       appBar: AppBar(
@@ -93,6 +94,12 @@ class _AiPackSheetState extends State<_AiPackSheet> {
   bool _busy = false;
   String? _error;
   List<WorkoutProgram>? _preview;
+  final ValueNotifier<int> _revision = ValueNotifier<int>(0);
+
+  void _update(VoidCallback update) {
+    update();
+    _revision.value++;
+  }
 
   @override
   void initState() {
@@ -106,6 +113,7 @@ class _AiPackSheetState extends State<_AiPackSheet> {
   void dispose() {
     _promptCtrl.dispose();
     _keyCtrl.dispose();
+    _revision.dispose();
     super.dispose();
   }
 
@@ -116,7 +124,7 @@ class _AiPackSheetState extends State<_AiPackSheet> {
     if (key != settings.aiApiKey) {
       settings.setAi(apiKey: key);
     }
-    setState(() {
+    _update(() {
       _busy = true;
       _error = null;
     });
@@ -144,13 +152,13 @@ class _AiPackSheetState extends State<_AiPackSheet> {
         compactHistoryContext: ctx,
       );
       if (!mounted) return;
-      setState(() {
+      _update(() {
         _preview = list;
         _busy = false;
       });
     } catch (e) {
       if (!mounted) return;
-      setState(() {
+      _update(() {
         _error = e.toString().replaceFirst('Exception: ', '');
         _busy = false;
       });
@@ -175,9 +183,17 @@ class _AiPackSheetState extends State<_AiPackSheet> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => ValueListenableBuilder<int>(
+    valueListenable: _revision,
+    builder: (context, _, _) => _buildSheet(context),
+  );
+
+  Widget _buildSheet(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    final settings = widget.parentContext.watch<SettingsStore>();
+    widget.parentContext.select<SettingsStore, int>(
+      (settings) => settings.revision,
+    );
+    final settings = widget.parentContext.read<SettingsStore>();
     return SafeArea(
       child: Padding(
         padding: EdgeInsets.fromLTRB(
@@ -212,7 +228,8 @@ class _AiPackSheetState extends State<_AiPackSheet> {
                 style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
               ),
               const SizedBox(height: 12),
-              if (settings.aiApiKey.trim().isEmpty || _keyCtrl.text.isEmpty) ...[
+              if (settings.aiApiKey.trim().isEmpty ||
+                  _keyCtrl.text.isEmpty) ...[
                 TextField(
                   controller: _keyCtrl,
                   obscureText: true,
@@ -253,14 +270,17 @@ class _AiPackSheetState extends State<_AiPackSheet> {
                       ],
                       selected: {_count},
                       onSelectionChanged: (v) =>
-                          setState(() => _count = v.first),
+                          _update(() => _count = v.first),
                     ),
                   ),
                 ],
               ),
               if (_error != null) ...[
                 const SizedBox(height: 8),
-                Text(_error!, style: TextStyle(color: cs.error, fontSize: 12.5)),
+                Text(
+                  _error!,
+                  style: TextStyle(color: cs.error, fontSize: 12.5),
+                ),
               ],
               const SizedBox(height: 12),
               FilledButton.icon(
@@ -419,6 +439,18 @@ class _ProgramDetailSheet extends StatefulWidget {
 
 class _ProgramDetailSheetState extends State<_ProgramDetailSheet> {
   int? _selectedIdx;
+  final ValueNotifier<int> _revision = ValueNotifier<int>(0);
+
+  void _update(VoidCallback update) {
+    update();
+    _revision.value++;
+  }
+
+  @override
+  void dispose() {
+    _revision.dispose();
+    super.dispose();
+  }
 
   void _pickSegment(double dx, double width) {
     final total = widget.p.totalSec;
@@ -430,7 +462,7 @@ class _ProgramDetailSheetState extends State<_ProgramDetailSheet> {
       if (targetSec < acc) {
         if (_selectedIdx != i) {
           HapticFeedback.selectionClick();
-          setState(() => _selectedIdx = i);
+          _update(() => _selectedIdx = i);
         }
         return;
       }
@@ -438,7 +470,12 @@ class _ProgramDetailSheetState extends State<_ProgramDetailSheet> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => ValueListenableBuilder<int>(
+    valueListenable: _revision,
+    builder: (context, _, _) => _buildDetail(context),
+  );
+
+  Widget _buildDetail(BuildContext context) {
     final p = widget.p;
     final cs = Theme.of(context).colorScheme;
     final sel = (_selectedIdx != null && _selectedIdx! < p.segments.length)
@@ -599,6 +636,12 @@ void _openEditor(BuildContext context, WorkoutProgram? source) {
       ],
     );
   } else {
+    final sourceSegments = source.segments;
+    final segmentCount = sourceSegments.length;
+    final copiedSegments = <Segment>[];
+    for (int i = 0; i < segmentCount; ++i) {
+      copiedSegments.add(sourceSegments[i].copy());
+    }
     draft = WorkoutProgram(
       id: source.builtIn
           ? 'c_${DateTime.now().microsecondsSinceEpoch}'
@@ -607,7 +650,7 @@ void _openEditor(BuildContext context, WorkoutProgram? source) {
           ? tx('${source.name} (kopia)', '${source.name} (copy)')
           : source.name,
       description: source.description,
-      segments: source.segments.map((s) => s.copy()).toList(),
+      segments: copiedSegments,
     );
   }
   Navigator.push(
@@ -632,6 +675,12 @@ class _ProgramEditorState extends State<ProgramEditor> {
     text: widget.draft.description,
   );
   WorkoutProgram get p => widget.draft;
+  final ValueNotifier<int> _revision = ValueNotifier<int>(0);
+
+  void _update(VoidCallback update) {
+    update();
+    _revision.value++;
+  }
 
   static const _quickSpeeds = [4.0, 6.0, 8.0, 10.0, 12.0];
 
@@ -639,6 +688,7 @@ class _ProgramEditorState extends State<ProgramEditor> {
   void dispose() {
     name.dispose();
     desc.dispose();
+    _revision.dispose();
     super.dispose();
   }
 
@@ -658,7 +708,7 @@ class _ProgramEditorState extends State<ProgramEditor> {
     );
     if (!mounted || res == null) return;
     final (reps, fastSec, fast, slowSec, slow) = res;
-    setState(() {
+    _update(() {
       for (var i = 0; i < reps; i++) {
         p.segments.add(Segment(durationSec: fastSec, speed: fast));
         p.segments.add(Segment(durationSec: slowSec, speed: slow));
@@ -667,7 +717,12 @@ class _ProgramEditorState extends State<ProgramEditor> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => ValueListenableBuilder<int>(
+    valueListenable: _revision,
+    builder: (context, _, _) => _buildEditor(context),
+  );
+
+  Widget _buildEditor(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     return Scaffold(
       appBar: AppBar(
@@ -716,7 +771,7 @@ class _ProgramEditorState extends State<ProgramEditor> {
                           visualDensity: VisualDensity.compact,
                           label: Text(tx('Skos', 'Ramp')),
                           selected: p.segments[i].endSpeed != null,
-                          onSelected: (v) => setState(() {
+                          onSelected: (v) => _update(() {
                             p.segments[i].endSpeed = v
                                 ? (p.segments[i].speed + 2.0).clamp(1.0, 25.0)
                                 : null;
@@ -726,7 +781,7 @@ class _ProgramEditorState extends State<ProgramEditor> {
                         IconButton(
                           tooltip: tx('Duplikuj', 'Duplicate'),
                           icon: const Icon(Icons.copy, size: 20),
-                          onPressed: () => setState(
+                          onPressed: () => _update(
                             () =>
                                 p.segments.insert(i + 1, p.segments[i].copy()),
                           ),
@@ -735,7 +790,7 @@ class _ProgramEditorState extends State<ProgramEditor> {
                           tooltip: tx('Usuń', 'Delete'),
                           icon: const Icon(Icons.delete_outline, size: 20),
                           onPressed: p.segments.length > 1
-                              ? () => setState(() => p.segments.removeAt(i))
+                              ? () => _update(() => p.segments.removeAt(i))
                               : null,
                         ),
                       ],
@@ -748,14 +803,14 @@ class _ProgramEditorState extends State<ProgramEditor> {
                           compact: true,
                           label: tx('czas', 'time'),
                           value: fmtDuration(p.segments[i].durationSec),
-                          onMinus: () => setState(() {
+                          onMinus: () => _update(() {
                             final s = p.segments[i];
                             s.durationSec =
                                 (s.durationSec -
                                         (s.durationSec > 120 ? 60 : 15))
                                     .clamp(15, 7200);
                           }),
-                          onPlus: () => setState(() {
+                          onPlus: () => _update(() {
                             final s = p.segments[i];
                             s.durationSec =
                                 (s.durationSec +
@@ -769,11 +824,11 @@ class _ProgramEditorState extends State<ProgramEditor> {
                               ? tx('start km/h', 'start km/h')
                               : 'km/h',
                           value: p.segments[i].speed.toStringAsFixed(1),
-                          onMinus: () => setState(
+                          onMinus: () => _update(
                             () => p.segments[i].speed =
                                 (p.segments[i].speed - 0.5).clamp(1.0, 25.0),
                           ),
-                          onPlus: () => setState(
+                          onPlus: () => _update(
                             () => p.segments[i].speed =
                                 (p.segments[i].speed + 0.5).clamp(1.0, 25.0),
                           ),
@@ -783,14 +838,14 @@ class _ProgramEditorState extends State<ProgramEditor> {
                             compact: true,
                             label: tx('koniec km/h', 'end km/h'),
                             value: p.segments[i].endSpeed!.toStringAsFixed(1),
-                            onMinus: () => setState(
+                            onMinus: () => _update(
                               () => p.segments[i].endSpeed =
                                   (p.segments[i].endSpeed! - 0.5).clamp(
                                     1.0,
                                     25.0,
                                   ),
                             ),
-                            onPlus: () => setState(
+                            onPlus: () => _update(
                               () => p.segments[i].endSpeed =
                                   (p.segments[i].endSpeed! + 0.5).clamp(
                                     1.0,
@@ -802,11 +857,11 @@ class _ProgramEditorState extends State<ProgramEditor> {
                           compact: true,
                           label: tx('nachylenie %', 'incline %'),
                           value: p.segments[i].incline.toStringAsFixed(0),
-                          onMinus: () => setState(
+                          onMinus: () => _update(
                             () => p.segments[i].incline =
                                 (p.segments[i].incline - 1).clamp(0.0, 15.0),
                           ),
-                          onPlus: () => setState(
+                          onPlus: () => _update(
                             () => p.segments[i].incline =
                                 (p.segments[i].incline + 1).clamp(0.0, 15.0),
                           ),
@@ -822,7 +877,7 @@ class _ProgramEditorState extends State<ProgramEditor> {
                             visualDensity: VisualDensity.compact,
                             label: Text('${sp.toStringAsFixed(0)} km/h'),
                             onPressed: () =>
-                                setState(() => p.segments[i].speed = sp),
+                                _update(() => p.segments[i].speed = sp),
                           ),
                       ],
                     ),
@@ -837,7 +892,7 @@ class _ProgramEditorState extends State<ProgramEditor> {
                 child: OutlinedButton.icon(
                   icon: const Icon(Icons.add),
                   label: Text(tx('Dodaj etap', 'Add segment')),
-                  onPressed: () => setState(
+                  onPressed: () => _update(
                     () => p.segments.add(
                       p.segments.isEmpty
                           ? Segment(durationSec: 300, speed: 5)
@@ -871,9 +926,26 @@ class _IntervalDialog extends StatefulWidget {
 class _IntervalDialogState extends State<_IntervalDialog> {
   int reps = 6, fastSec = 60, slowSec = 90;
   double fast = 10, slow = 5;
+  final ValueNotifier<int> _revision = ValueNotifier<int>(0);
+
+  void _update(VoidCallback update) {
+    update();
+    _revision.value++;
+  }
 
   @override
-  Widget build(BuildContext context) {
+  void dispose() {
+    _revision.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder<int>(
+    valueListenable: _revision,
+    builder: (context, _, _) => _buildDialog(context),
+  );
+
+  Widget _buildDialog(BuildContext context) {
     Widget row(String l, Widget w) => Padding(
       padding: const EdgeInsets.symmetric(vertical: 4),
       child: Row(
@@ -894,8 +966,8 @@ class _IntervalDialogState extends State<_IntervalDialog> {
               compact: true,
               label: tx('rundy', 'reps'),
               value: '$reps',
-              onMinus: () => setState(() => reps = (reps - 1).clamp(1, 30)),
-              onPlus: () => setState(() => reps = (reps + 1).clamp(1, 30)),
+              onMinus: () => _update(() => reps = (reps - 1).clamp(1, 30)),
+              onPlus: () => _update(() => reps = (reps + 1).clamp(1, 30)),
             ),
           ),
           row(
@@ -905,9 +977,8 @@ class _IntervalDialogState extends State<_IntervalDialog> {
               label: 'km/h',
               value: fast.toStringAsFixed(1),
               onMinus: () =>
-                  setState(() => fast = (fast - 0.5).clamp(1.0, 25.0)),
-              onPlus: () =>
-                  setState(() => fast = (fast + 0.5).clamp(1.0, 25.0)),
+                  _update(() => fast = (fast - 0.5).clamp(1.0, 25.0)),
+              onPlus: () => _update(() => fast = (fast + 0.5).clamp(1.0, 25.0)),
             ),
           ),
           row(
@@ -917,9 +988,9 @@ class _IntervalDialogState extends State<_IntervalDialog> {
               label: 's',
               value: '$fastSec',
               onMinus: () =>
-                  setState(() => fastSec = (fastSec - 15).clamp(15, 600)),
+                  _update(() => fastSec = (fastSec - 15).clamp(15, 600)),
               onPlus: () =>
-                  setState(() => fastSec = (fastSec + 15).clamp(15, 600)),
+                  _update(() => fastSec = (fastSec + 15).clamp(15, 600)),
             ),
           ),
           row(
@@ -929,9 +1000,8 @@ class _IntervalDialogState extends State<_IntervalDialog> {
               label: 'km/h',
               value: slow.toStringAsFixed(1),
               onMinus: () =>
-                  setState(() => slow = (slow - 0.5).clamp(1.0, 25.0)),
-              onPlus: () =>
-                  setState(() => slow = (slow + 0.5).clamp(1.0, 25.0)),
+                  _update(() => slow = (slow - 0.5).clamp(1.0, 25.0)),
+              onPlus: () => _update(() => slow = (slow + 0.5).clamp(1.0, 25.0)),
             ),
           ),
           row(
@@ -941,9 +1011,9 @@ class _IntervalDialogState extends State<_IntervalDialog> {
               label: 's',
               value: '$slowSec',
               onMinus: () =>
-                  setState(() => slowSec = (slowSec - 15).clamp(15, 600)),
+                  _update(() => slowSec = (slowSec - 15).clamp(15, 600)),
               onPlus: () =>
-                  setState(() => slowSec = (slowSec + 15).clamp(15, 600)),
+                  _update(() => slowSec = (slowSec + 15).clamp(15, 600)),
             ),
           ),
         ],

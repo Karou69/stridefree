@@ -164,24 +164,46 @@ class FitShowTreadmill extends Treadmill {
     bool miles = false,
   }) async {
     BluetoothCharacteristic? txChar, rxChar;
-    final ordered = [
-      ...services.where((s) => fitshowServices.contains(s.uuid)),
-      ...services.where((s) => !fitshowServices.contains(s.uuid)),
-    ];
-    for (final s in ordered) {
-      BluetoothCharacteristic? candidateTx, candidateRx;
-      for (final c in s.characteristics) {
-        if (candidateTx == null && _writeChars.contains(c.uuid)) {
-          candidateTx = c;
+    final serviceCount = services.length;
+    for (var pass = 0; pass < 2 && txChar == null; ++pass) {
+      for (int i = 0; i < serviceCount; ++i) {
+        final service = services[i];
+        var isFitShow = false;
+        final fitShowCount = fitshowServices.length;
+        for (int j = 0; j < fitShowCount; ++j) {
+          if (service.uuid == fitshowServices[j]) {
+            isFitShow = true;
+            break;
+          }
         }
-        if (candidateRx == null && _notifyChars.contains(c.uuid)) {
-          candidateRx = c;
+        if ((pass == 0) != isFitShow) continue;
+        BluetoothCharacteristic? candidateTx, candidateRx;
+        final characteristicCount = service.characteristics.length;
+        for (int j = 0; j < characteristicCount; ++j) {
+          final characteristic = service.characteristics[j];
+          if (candidateTx == null) {
+            for (final uuid in _writeChars) {
+              if (characteristic.uuid == uuid) {
+                candidateTx = characteristic;
+                break;
+              }
+            }
+          }
+          if (candidateRx == null) {
+            for (final uuid in _notifyChars) {
+              if (characteristic.uuid == uuid) {
+                candidateRx = characteristic;
+                break;
+              }
+            }
+          }
+          if (candidateTx != null && candidateRx != null) break;
         }
-      }
-      if (candidateTx != null && candidateRx != null) {
-        txChar = candidateTx;
-        rxChar = candidateRx;
-        break;
+        if (candidateTx != null && candidateRx != null) {
+          txChar = candidateTx;
+          rxChar = candidateRx;
+          break;
+        }
       }
     }
     if (txChar == null || rxChar == null) return null;

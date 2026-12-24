@@ -19,7 +19,8 @@ class AppLogger {
   Future<void> _writeChain = Future<void>.value();
 
   String get logFilePath =>
-      _logFile?.path ?? '${Directory.systemTemp.path}${Platform.pathSeparator}stridefree_debug.log';
+      _logFile?.path ??
+      '${Directory.systemTemp.path}${Platform.pathSeparator}stridefree_debug.log';
 
   File _ensureFile() {
     return _logFile ??= File(logFilePath);
@@ -83,7 +84,16 @@ class AppLogger {
     } catch (e) {
       debugPrint('AppLogger read error: $e');
     }
-    return _memoryLines.join('\n');
+    if (_memoryLines.isEmpty) return '';
+    final iterator = _memoryLines.iterator;
+    if (!iterator.moveNext()) return '';
+    final out = StringBuffer(iterator.current);
+    while (iterator.moveNext()) {
+      out
+        ..write('\n')
+        ..write(iterator.current);
+    }
+    return out.toString();
   }
 
   Future<void> clear() async {

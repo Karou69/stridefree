@@ -31,7 +31,8 @@ Future<ImportResult> _parseFileInIsolate(
       await raf.close();
     }
     final head = utf8.decode(headBytes, allowMalformed: true);
-    if (head.contains('<HealthData') || head.contains('HKWorkoutActivityType')) {
+    if (head.contains('<HealthData') ||
+        head.contains('HKWorkoutActivityType')) {
       return parseAppleHealthStream(
         file.openRead().transform(const Utf8Decoder(allowMalformed: true)),
       );
@@ -48,6 +49,17 @@ Future<ImportResult> _runImportInIsolate(
   List<int>? fallbackBytes,
   AppLang lang,
 ) => Isolate.run(() => _parseFileInIsolate(name, path, fallbackBytes, lang));
+
+String _joinStrings(List<String> values, String separator) {
+  final len = values.length;
+  if (len == 0) return '';
+  final out = StringBuffer(values[0]);
+  for (int i = 1; i < len; ++i) {
+    out.write(separator);
+    out.write(values[i]);
+  }
+  return out.toString();
+}
 
 Future<void> saveTextFile(
   BuildContext context,
@@ -70,9 +82,7 @@ Future<void> saveTextFile(
     if (context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(
-            tx('Nie udało się zapisać: $e', 'Could not save: $e'),
-          ),
+          content: Text(tx('Nie udało się zapisać: $e', 'Could not save: $e')),
         ),
       );
     }
@@ -108,35 +118,49 @@ PLAN: Fat Burn Intervals | 25 min variable pace for fat burning
 My goal and fitness level for this workout: ''';
 
 WorkoutProgram? _parseAiPlanText(String raw) {
-  final lines = raw
-      .split('\n')
-      .map((l) => l.trim())
-      .where((l) => l.isNotEmpty && !l.startsWith('\u0060\u0060\u0060'))
-      .toList();
-
+  final lines = raw.split('\n');
+  final lineCount = lines.length;
   var name = tx('Plan treningowy AI', 'AI Workout Plan');
   var desc = '';
   final segments = <Segment>[];
 
-  for (var line in lines) {
+  for (int lineIndex = 0; lineIndex < lineCount; ++lineIndex) {
+    var line = lines[lineIndex].trim();
+    if (line.isEmpty || line.startsWith('```')) continue;
     if (line.toUpperCase().startsWith('PLAN:')) {
       final header = line.substring(5).trim();
-      final parts = header.split('|');
-      if (parts.isNotEmpty && parts[0].trim().isNotEmpty) {
-        name = parts[0].trim();
-      }
-      if (parts.length > 1) {
-        desc = parts[1].trim();
-      }
+      final separator = header.indexOf('|');
+      final parsedName =
+          (separator < 0 ? header : header.substring(0, separator)).trim();
+      if (parsedName.isNotEmpty) name = parsedName;
+      if (separator >= 0) desc = header.substring(separator + 1).trim();
       continue;
     }
 
     line = line.replaceFirst(RegExp(r'^(?:[-*•]+|\d+[.)])\s+'), '');
 
-    final parts = line.split('|').map((e) => e.trim()).toList();
-    if (parts.length < 2) continue;
+    final firstSeparator = line.indexOf('|');
+    if (firstSeparator < 0) continue;
+    final secondSeparator = line.indexOf('|', firstSeparator + 1);
+    final timePart = line.substring(0, firstSeparator).trim();
+    final speedPart =
+        (secondSeparator < 0
+                ? line.substring(firstSeparator + 1)
+                : line.substring(firstSeparator + 1, secondSeparator))
+            .trim();
+    final thirdSeparator = secondSeparator < 0
+        ? -1
+        : line.indexOf('|', secondSeparator + 1);
+    final inclinePart = secondSeparator < 0
+        ? '0'
+        : line
+              .substring(
+                secondSeparator + 1,
+                thirdSeparator < 0 ? line.length : thirdSeparator,
+              )
+              .trim();
 
-    final timeParts = parts[0].split(':');
+    final timeParts = timePart.split(':');
     int? sec;
     if (timeParts.length == 3) {
       final h = int.tryParse(timeParts[0]);
@@ -152,15 +176,13 @@ WorkoutProgram? _parseAiPlanText(String raw) {
       if (m != null) sec = m * 60;
     }
 
-    final speedStr = parts[1]
+    final speedStr = speedPart
         .replaceAll(',', '.')
         .replaceAll(RegExp(r'km/h|kmh|mph', caseSensitive: false), '')
         .trim();
     final speed = double.tryParse(speedStr);
 
-    final incStr = parts.length >= 3
-        ? parts[2].replaceAll(',', '.').replaceAll('%', '').trim()
-        : '0';
+    final incStr = inclinePart.replaceAll(',', '.').replaceAll('%', '').trim();
     final incline = double.tryParse(incStr) ?? 0.0;
 
     if (sec != null &&
@@ -195,7 +217,13 @@ class ImportScreen extends StatefulWidget {
 }
 
 class _ImportScreenState extends State<ImportScreen> {
-  bool busy = false;
+  final ValueNotifier<bool> _busy = ValueNotifier<bool>(false);
+
+  @override
+  void dispose() {
+    _busy.dispose();
+    super.dispose();
+  }
 
   Future<void> _copyAiPrompt() async {
     await Clipboard.setData(
@@ -246,7 +274,7 @@ class _ImportScreenState extends State<ImportScreen> {
       allowedExtensions: ['csv', 'xml', 'tcx', 'gpx', 'json'],
     );
     if (!mounted || files.isEmpty) return;
-    setState(() => busy = true);
+    _busy.value = true;
     final lang = appLang;
     final results = <ImportResult>[];
     final errors = <String>[];
@@ -269,12 +297,12 @@ class _ImportScreenState extends State<ImportScreen> {
       }
     }
     if (!mounted) return;
-    setState(() => busy = false);
+    _busy.value = false;
     if (results.isEmpty) {
       _snack(
         errors.isEmpty
             ? tx('Nie udało się odczytać pliku.', 'Could not read the file.')
-            : errors.join('\n'),
+            : _joinStrings(errors, '\n'),
       );
       return;
     }
@@ -285,30 +313,59 @@ class _ImportScreenState extends State<ImportScreen> {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(m)));
 
   Future<void> _confirm(List<ImportResult> results, List<String> errors) async {
-    final all = results.expand((r) => r.sessions).toList();
+    final all = <WorkoutSession>[];
+    final programs = <WorkoutProgram>[];
     final sources = <String, int>{};
-    for (final r in results) {
-      r.sources.forEach((k, v) => sources[k] = (sources[k] ?? 0) + v);
+    Map<String, dynamic>? settings;
+    final resultCount = results.length;
+    for (int i = 0; i < resultCount; ++i) {
+      final result = results[i];
+      all.addAll(result.sessions);
+      programs.addAll(result.programs);
+      for (final entry in result.sources.entries) {
+        sources[entry.key] = (sources[entry.key] ?? 0) + entry.value;
+      }
+      settings ??= result.settings;
     }
-    final programs = results.expand((r) => r.programs).toList();
-    final settings = results
-        .map((r) => r.settings)
-        .whereType<Map<String, dynamic>>()
-        .firstOrNull;
-
-    final selected = sources.keys.toSet();
+    final selected = <String>{};
+    for (final key in sources.keys) {
+      selected.add(key);
+    }
 
     final ok = await showDialog<bool>(
       context: context,
       builder: (c) => StatefulBuilder(
         builder: (c, setD) {
-          final chosen = all
-              .where((s) => sources.isEmpty || selected.contains(s.source))
-              .toList();
-          final km = chosen.fold(0.0, (a, s) => a + s.distanceKm);
-          final dates = chosen.map((s) => s.start).toList()..sort();
+          var chosenCount = 0;
+          var km = 0.0;
+          DateTime? firstDate;
+          DateTime? lastDate;
+          final allLen = all.length;
+          for (int i = 0; i < allLen; ++i) {
+            final session = all[i];
+            if (sources.isNotEmpty && !selected.contains(session.source)) {
+              continue;
+            }
+            chosenCount++;
+            km += session.distanceKm;
+            if (firstDate == null || session.start.isBefore(firstDate)) {
+              firstDate = session.start;
+            }
+            if (lastDate == null || session.start.isAfter(lastDate)) {
+              lastDate = session.start;
+            }
+          }
           String d(DateTime t) => '${t.day}.${t.month}.${t.year}';
-          final formats = results.map((r) => r.format).toSet().join(', ');
+          final formatSet = <String>{};
+          for (int i = 0; i < resultCount; ++i) {
+            formatSet.add(results[i].format);
+          }
+          final formatBuffer = StringBuffer();
+          for (final format in formatSet) {
+            if (formatBuffer.length > 0) formatBuffer.write(', ');
+            formatBuffer.write(format);
+          }
+          final formats = formatBuffer.toString();
           return AlertDialog(
             title: Text(tx('Import: $formats', 'Import $formats')),
             content: SingleChildScrollView(
@@ -318,10 +375,10 @@ class _ImportScreenState extends State<ImportScreen> {
                 children: [
                   Text(
                     tx(
-                      '${chosen.length} ${plPlural(chosen.length, 'trening', 'treningi', 'treningów')} · ${km.toStringAsFixed(1)} km'
-                          '${dates.isEmpty ? '' : '\n${d(dates.first)} – ${d(dates.last)}'}',
-                      '${chosen.length} runs/walks · ${km.toStringAsFixed(1)} km'
-                          '${dates.isEmpty ? '' : '\n${d(dates.first)} – ${d(dates.last)}'}',
+                      '$chosenCount ${plPlural(chosenCount, 'trening', 'treningi', 'treningów')} · ${km.toStringAsFixed(1)} km'
+                          '${firstDate == null ? '' : '\n${d(firstDate)} – ${d(lastDate!)}'}',
+                      '$chosenCount runs/walks · ${km.toStringAsFixed(1)} km'
+                          '${firstDate == null ? '' : '\n${d(firstDate)} – ${d(lastDate!)}'}',
                     ),
                   ),
                   if (programs.isNotEmpty)
@@ -356,8 +413,8 @@ class _ImportScreenState extends State<ImportScreen> {
                     const SizedBox(height: 12),
                     Text(
                       tx(
-                        'Nieczytelne: ${errors.join(', ')}',
-                        'Unreadable: ${errors.join(', ')}',
+                        'Nieczytelne: ${_joinStrings(errors, ', ')}',
+                        'Unreadable: ${_joinStrings(errors, ', ')}',
                       ),
                       style: TextStyle(color: Theme.of(c).colorScheme.error),
                     ),
@@ -383,7 +440,7 @@ class _ImportScreenState extends State<ImportScreen> {
               ),
               FilledButton(
                 onPressed:
-                    chosen.isEmpty && programs.isEmpty && settings == null
+                    chosenCount == 0 && programs.isEmpty && settings == null
                     ? null
                     : () => Navigator.pop(c, true),
                 child: Text(tx('Importuj', 'Import')),
@@ -395,9 +452,14 @@ class _ImportScreenState extends State<ImportScreen> {
     );
     if (ok != true || !mounted) return;
 
-    final chosen = all
-        .where((s) => sources.isEmpty || selected.contains(s.source))
-        .toList();
+    final chosen = <WorkoutSession>[];
+    final allLen = all.length;
+    for (int i = 0; i < allLen; ++i) {
+      final session = all[i];
+      if (sources.isEmpty || selected.contains(session.source)) {
+        chosen.add(session);
+      }
+    }
     final added = context.read<HistoryStore>().importMany(chosen);
     final pAdded = context.read<ProgramStore>().importMany(programs);
     if (settings != null) context.read<SettingsStore>().restore(settings);
@@ -561,28 +623,31 @@ class _ImportScreenState extends State<ImportScreen> {
                         ),
                       ),
                       const SizedBox(height: 12),
-                      SizedBox(
-                        width: double.infinity,
-                        child: FilledButton.icon(
-                          icon: busy
-                              ? const SizedBox(
-                                  width: 18,
-                                  height: 18,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                  ),
-                                )
-                              : const Icon(Icons.file_open),
-                          label: Padding(
-                            padding: const EdgeInsets.all(12),
-                            child: Text(
-                              tx(
-                                'Wybierz plik i zaimportuj',
-                                'Choose file and import',
+                      ValueListenableBuilder<bool>(
+                        valueListenable: _busy,
+                        builder: (context, busy, _) => SizedBox(
+                          width: double.infinity,
+                          child: FilledButton.icon(
+                            icon: busy
+                                ? const SizedBox(
+                                    width: 18,
+                                    height: 18,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  )
+                                : const Icon(Icons.file_open),
+                            label: Padding(
+                              padding: const EdgeInsets.all(12),
+                              child: Text(
+                                tx(
+                                  'Wybierz plik i zaimportuj',
+                                  'Choose file and import',
+                                ),
                               ),
                             ),
+                            onPressed: busy ? null : _pick,
                           ),
-                          onPressed: busy ? null : _pick,
                         ),
                       ),
                     ],

@@ -19,7 +19,10 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   AppLogger.log('APP', 'Starting StrideFree');
   FlutterError.onError = (details) {
-    AppLogger.log('FLUTTER_ERROR', '${details.exceptionAsString()}\n${details.stack ?? ''}');
+    AppLogger.log(
+      'FLUTTER_ERROR',
+      '${details.exceptionAsString()}\n${details.stack ?? ''}',
+    );
     FlutterError.presentError(details);
   };
   PlatformDispatcher.instance.onError = (error, stack) {
@@ -145,8 +148,7 @@ class RootNav extends StatefulWidget {
 }
 
 class _RootNavState extends State<RootNav> {
-  // Static zachowuje aktywną zakładkę przy zmianie języka (MaterialApp ValueKey(lang))
-  static int index = 0;
+  static final ValueNotifier<int> index = ValueNotifier<int>(0);
 
   @override
   void initState() {
@@ -192,18 +194,19 @@ class _RootNavState extends State<RootNav> {
   ];
 
   @override
-  Widget build(BuildContext context) {
-    return Scaffold(
+  Widget build(BuildContext context) => ValueListenableBuilder<int>(
+    valueListenable: index,
+    builder: (context, selected, _) => Scaffold(
       body: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 900),
-          child: IndexedStack(index: index, children: pages),
+          child: IndexedStack(index: selected, children: pages),
         ),
       ),
       bottomNavigationBar: NavigationBar(
-        selectedIndex: index,
-        onDestinationSelected: (i) {
-          if (i != index) setState(() => index = i);
+        selectedIndex: selected,
+        onDestinationSelected: (value) {
+          if (value != index.value) index.value = value;
         },
         destinations: [
           NavigationDestination(
@@ -224,6 +227,6 @@ class _RootNavState extends State<RootNav> {
           ),
         ],
       ),
-    );
-  }
+    ),
+  );
 }
