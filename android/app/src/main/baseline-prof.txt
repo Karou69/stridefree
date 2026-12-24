@@ -1,0 +1,7 @@
+HSPLcom/stridefree/stride_free/MainActivity;-><init>()V
+HSPLio/flutter/embedding/android/FlutterActivity;->onCreate(Landroid/os/Bundle;)V
+HSPLio/flutter/embedding/android/FlutterActivity;->configureFlutterEngine(Lio/flutter/embedding/engine/FlutterEngine;)V
+HSPLcom/jmx/flutter_blue_plus/FlutterBluePlusPlugin;->onAttachedToEngine(Lio/flutter/embedding/engine/plugins/FlutterPlugin$FlutterPluginBinding;)V
+HSPLcom/pravera/flutter_foreground_task/FlutterForegroundTaskPlugin;->onAttachedToEngine(Lio/flutter/embedding/engine/plugins/FlutterPlugin$FlutterPluginBinding;)V
+HSPLorg/tensorflow/tflite_flutter/TfliteFlutterPlugin;->onAttachedToEngine(Lio/flutter/embedding/engine/plugins/FlutterPlugin$FlutterPluginBinding;)V
+HSPLcom/pravera/flutter_foreground_task/service/ForegroundService;->onStartCommand(Landroid/content/Intent;II)I
