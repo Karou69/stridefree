@@ -1,3 +1,4 @@
+import com.android.build.api.variant.LibraryAndroidComponentsExtension
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 allprojects {
@@ -16,13 +17,22 @@ rootProject.layout.buildDirectory.value(newBuildDir)
 subprojects {
     val newSubprojectBuildDir: Directory = newBuildDir.dir(project.name)
     project.layout.buildDirectory.value(newSubprojectBuildDir)
+
+    plugins.withId("com.android.library") {
+        extensions.configure<LibraryAndroidComponentsExtension> {
+            finalizeDsl { androidExtension ->
+                androidExtension.compileOptions.sourceCompatibility = JavaVersion.VERSION_17
+                androidExtension.compileOptions.targetCompatibility = JavaVersion.VERSION_17
+            }
+        }
+    }
 }
 subprojects {
     project.evaluationDependsOn(":app")
 }
 
-// JVM target alignment applied AFTER all plugins are evaluated,
-// so it overrides any plugin-specific (e.g. 11/17/25) mismatches.
+// Keep Android's DSL-level Java target and Java/Kotlin compile tasks aligned
+// after every Flutter plugin build script has applied its own defaults.
 gradle.projectsEvaluated {
     allprojects {
         tasks.withType<JavaCompile>().configureEach {
@@ -30,9 +40,7 @@ gradle.projectsEvaluated {
             targetCompatibility = "17"
         }
         tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
-            compilerOptions {
-                jvmTarget.set(JvmTarget.JVM_17)
-            }
+            compilerOptions.jvmTarget.set(JvmTarget.JVM_17)
         }
     }
 }
