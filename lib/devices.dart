@@ -360,7 +360,6 @@ class FtmsTreadmill extends Treadmill {
   double? _lastAwaitingHardwareSpeed;
   Timer? _stopRetryTimer;
   Timer? _startGuardTimer;
-  Completer<bool>? _startConfirmation;
   int _startSeq = 0;
 
   FtmsTreadmill._(this.device);
@@ -405,24 +404,6 @@ class FtmsTreadmill extends Treadmill {
           var parsed = parseTreadmillData(v);
           final spd = parsed.speedKmh;
 
-          if (_recoveringStart && _startCommandSent && spd != null) {
-            final resumed = _resumeDetector.add(
-              TreadmillData(speedKmh: spd, hardwarePaused: true),
-            );
-            if (resumed) {
-              _paused = false;
-              _wasPaused = false;
-              _stopping = false;
-              _waitingForHardwareStart = false;
-              _lastAwaitingHardwareSpeed = null;
-              _markStarted();
-              _completeStartConfirmation(true);
-              _merged = _merged.merge(
-                const TreadmillData(hardwarePaused: false, safetyStop: false),
-              );
-            }
-          }
-
           if (_waitingForHardwareStart) {
             if (!_recoveringStart &&
                 !_startCommandSent &&
@@ -449,12 +430,9 @@ class FtmsTreadmill extends Treadmill {
             if (spd != null) _lastAwaitingHardwareSpeed = spd;
           }
 
-          if (spd != null &&
-              spd >= 0.4 &&
-              !_paused &&
-              !_stopping &&
-              !_recoveringStart) {
+          if (spd != null && spd >= 0.4 && !_paused && !_stopping) {
             _wasPaused = false;
+            if (_startCommandSent) _markStarted();
             if (_merged.hardwarePaused == true || _merged.safetyStop == true) {
               parsed = parsed.copyWith(
                 hardwarePaused: false,
@@ -532,18 +510,9 @@ class FtmsTreadmill extends Treadmill {
     if (statusData == null) return;
 
     if (op == 0x01 || op == 0x02) {
-      if (_stopping || isAppEcho) {
+      if (_stopping || _recoveringStart || isAppEcho) {
         _merged = _merged.merge(statusData);
         return;
-      }
-      if (_recoveringStart) {
-        _paused = true;
-        _wasPaused = true;
-        _startCommandSent = false;
-        _startGuardTimer?.cancel();
-        _startGuardTimer = null;
-        _recoveringStart = false;
-        _completeStartConfirmation(false);
       }
       if (_startedOnce) {
         _paused = true;
@@ -555,7 +524,6 @@ class FtmsTreadmill extends Treadmill {
       _startGuardTimer = null;
       _startCommandSent = false;
       _recoveringStart = false;
-      _completeStartConfirmation(false);
       _paused = true;
       _wasPaused = true;
       _awaitHardwareStart(_merged.speedKmh);
@@ -567,9 +535,7 @@ class FtmsTreadmill extends Treadmill {
       _lastAwaitingHardwareSpeed = null;
       _stopRetryTimer?.cancel();
       _stopRetryTimer = null;
-      final confirmsAppStart = _startCommandSent;
       _markStarted();
-      if (confirmsAppStart) _completeStartConfirmation(true);
       _resumeDetector.reset();
     }
     _merged = _merged.merge(statusData);
@@ -587,8 +553,6 @@ class FtmsTreadmill extends Treadmill {
     _recoveringStart = true;
     _startCommandSent = false;
     _startGuardTimer?.cancel();
-    final confirmation = Completer<bool>();
-    _startConfirmation = confirmation;
     if (_cancelStartIfInvalid(seq)) return;
     final controlResult = await _writeAndWaitForResponse([
       0x00,
@@ -600,7 +564,6 @@ class FtmsTreadmill extends Treadmill {
       );
       _recoveringStart = false;
       _wasPaused = resetFirst;
-      _completeStartConfirmation(false);
       throw StateError(
         'FTMS request control rejected: 0x${controlResult.toRadixString(16)}',
       );
@@ -609,52 +572,26 @@ class FtmsTreadmill extends Treadmill {
       await Future.delayed(const Duration(milliseconds: 150));
     }
     if (_cancelStartIfInvalid(seq)) return;
-    _startedOnce = true;
-    _startCommandSent = true;
     await _write([0x07]);
     if (_cancelStartIfInvalid(seq)) return;
+    _startedOnce = true;
+    _startCommandSent = true;
     _startGuardTimer = Timer(const Duration(seconds: 8), () {
       if (!_disposed && seq == _startSeq) {
         _recoveringStart = false;
         _startGuardTimer = null;
       }
     });
-
-    final confirmed = await confirmation.future.timeout(
-      const Duration(seconds: 6),
-      onTimeout: () => false,
-    );
-    if (!confirmed) {
-      _startGuardTimer?.cancel();
-      _startGuardTimer = null;
-      _startCommandSent = false;
-      _recoveringStart = false;
-      _paused = true;
-      _wasPaused = true;
-      _awaitHardwareStart(_merged.speedKmh);
-      _completeStartConfirmation(false);
-      throw StateError('FTMS treadmill did not confirm that it resumed');
-    }
-  }
-
-  void _completeStartConfirmation(bool started) {
-    final confirmation = _startConfirmation;
-    _startConfirmation = null;
-    if (confirmation != null && !confirmation.isCompleted) {
-      confirmation.complete(started);
-    }
   }
 
   bool _cancelStartIfInvalid(int seq) {
     if (_disposed || _stopping || seq != _startSeq) {
       _recoveringStart = false;
-      _completeStartConfirmation(false);
       return true;
     }
     if (_paused) {
       _recoveringStart = false;
       _wasPaused = true;
-      _completeStartConfirmation(false);
       throw StateError('FTMS treadmill paused during app start');
     }
     return false;
@@ -736,16 +673,19 @@ class FtmsTreadmill extends Treadmill {
     _paused = false;
     _waitingForHardwareStart = false;
     _lastAwaitingHardwareSpeed = null;
-    _resumeDetector.reset(baselineSpeedKmh: _merged.speedKmh);
+    _resumeDetector.reset();
     final seq = ++_startSeq;
     final needReset = _wasPaused;
     _wasPaused = false;
+    _merged = _merged.merge(
+      const TreadmillData(hardwarePaused: false, safetyStop: false),
+    );
     await _startSequence(seq, resetFirst: needReset);
   }
 
   @override
   Future<void> startFromApp() async {
-    _appStatusEchoGuard.expect([0x04]);
+    _appStatusEchoGuard.expect(_wasPaused ? [0x01, 0x02, 0x04] : [0x04]);
     try {
       await start();
     } catch (_) {
@@ -767,7 +707,7 @@ class FtmsTreadmill extends Treadmill {
 
   @override
   Future<void> resumeFromApp() async {
-    _appStatusEchoGuard.expect([0x04]);
+    _appStatusEchoGuard.expect([0x01, 0x02, 0x04]);
     try {
       await start();
     } catch (_) {
@@ -849,7 +789,6 @@ class FtmsTreadmill extends Treadmill {
     _stopRetryTimer = null;
     _startGuardTimer?.cancel();
     _startGuardTimer = null;
-    _completeStartConfirmation(false);
     for (final s in _subs) {
       await s.cancel();
     }
