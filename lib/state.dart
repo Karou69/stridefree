@@ -1256,7 +1256,7 @@ class WorkoutController extends ChangeNotifier {
     }
     if (state != RunState.running) return;
 
-    if (d.hardwarePaused == true && elapsed >= 3 && !_waitingResumeRamp) {
+    if (d.hardwarePaused == true && !_waitingResumeRamp) {
       _pauseFromHardware(safety: false, reportedSpeedKmh: d.speedKmh);
     }
   }
