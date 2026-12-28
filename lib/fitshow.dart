@@ -141,7 +141,7 @@ class FitShowTreadmill extends Treadmill {
 
   TreadmillData? _pendingData;
   Timer? _batchTimer;
-  static const Duration _batchWindow = Duration(milliseconds: 40);
+  static const Duration _batchWindow = Duration(milliseconds: 100);
 
   FitShowTreadmill._(this.device, this.speedFactor);
 
@@ -268,7 +268,7 @@ class FitShowTreadmill extends Treadmill {
     _send([fsInfo, fsInfoIncline]);
 
     _pollTimer = Timer.periodic(
-      const Duration(milliseconds: 550),
+      const Duration(milliseconds: 1000),
       (_) => _pollStatus(),
     );
   }
@@ -280,7 +280,7 @@ class FitShowTreadmill extends Treadmill {
     if (state != fsStateRunning &&
         state != fsStateStarting &&
         state != fsStatePaused) {
-      if ((++_idleSkip & 1) == 1) return;
+      if ((++_idleSkip & 3) != 0) return;
     }
     _queue.add(_statusFrame);
     _drainQueue();

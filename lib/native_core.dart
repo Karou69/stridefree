@@ -268,7 +268,8 @@ class NativeCore {
   late final Float32List _coachOut;
   final Float32List _hrRing = Float32List(4);
   int _revision = 0;
-  int _lastSlowPulseMs = 0;
+  int _lastSlowPulseMs = -1000000;
+  static final Stopwatch _clock = Stopwatch()..start();
 
   /// Pojedynczy sygnał rewizji dla krytycznych elementów ekranu treningu.
   final ValueNotifier<int> pulse = ValueNotifier<int>(0);
@@ -297,8 +298,8 @@ class NativeCore {
     _bindings?.commit(_ptr, _revision);
     if (pulse.value != _revision) pulse.value = _revision;
     if (slow) {
-      final nowMs = DateTime.now().millisecondsSinceEpoch;
-      if (_lastSlowPulseMs == 0 || nowMs - _lastSlowPulseMs >= 500) {
+      final nowMs = _clock.elapsedMilliseconds;
+      if (nowMs - _lastSlowPulseMs >= 500) {
         _lastSlowPulseMs = nowMs;
         if (slowPulse.value != _revision) slowPulse.value = _revision;
       }
@@ -312,11 +313,11 @@ class NativeCore {
     _hrRing[1] = _hrRing[2];
     _hrRing[2] = _hrRing[3];
     _hrRing[3] = bpm.toDouble();
-    const w = [0.15, 0.22, 0.28, 0.35];
-    var out = 0.0;
-    for (var k = 0; k < 4; k++) {
-      out += _hrRing[k] * w[k];
-    }
+    final out =
+        _hrRing[0] * .15 +
+        _hrRing[1] * .22 +
+        _hrRing[2] * .28 +
+        _hrRing[3] * .35;
     _telemetry.setF(FSlot.hr, bpm.toDouble());
     _telemetry.setF(FSlot.hrFiltered, out);
     return out;

@@ -17,6 +17,7 @@ class AppLogger {
   final ListQueue<String> _memoryLines = ListQueue<String>(_maxMemoryLines);
   File? _logFile;
   Future<void> _writeChain = Future<void>.value();
+  int _writes = 0;
 
   String get logFilePath =>
       _logFile?.path ??
@@ -42,7 +43,7 @@ class AppLogger {
         '${now.millisecond.toString().padLeft(3, '0')}';
     final line = '[$ts] [$tag] $message';
 
-    debugPrint(line);
+    if (!kReleaseMode) debugPrint(line);
 
     if (_memoryLines.length >= _maxMemoryLines) {
       _memoryLines.removeFirst();
@@ -52,7 +53,9 @@ class AppLogger {
     _writeChain = _writeChain.then((_) async {
       try {
         final file = _ensureFile();
-        if (await file.exists()) {
+        // Stat + ewentualny trim tylko co 256 wpisów; flush:true na każdy
+        // wpis wymuszał fsync w ścieżce komend BLE.
+        if ((++_writes & 255) == 0 && await file.exists()) {
           final len = await file.length();
           if (len > _maxFileBytes) {
             final bytes = await file.readAsBytes();
@@ -62,10 +65,10 @@ class AppLogger {
             // Find next newline so we don't cut in the middle of a line
             var nl = bytes.indexOf(10, start);
             if (nl < 0 || nl + 1 >= bytes.length) nl = start;
-            await file.writeAsBytes(bytes.sublist(nl + 1), flush: true);
+            await file.writeAsBytes(bytes.sublist(nl + 1));
           }
         }
-        await file.writeAsString('$line\n', mode: FileMode.append, flush: true);
+        await file.writeAsString('$line\n', mode: FileMode.append);
       } catch (e) {
         debugPrint('AppLogger write error: $e');
       }

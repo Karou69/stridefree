@@ -182,11 +182,10 @@ class _WorkoutMiniBarState extends State<WorkoutMiniBar>
 
   @override
   Widget build(BuildContext context) {
-    final snapshot = context
-        .select<WorkoutController, (RunState, int, double, String)>(
-          (w) => (w.state, w.elapsed, w.distanceM, w.title),
-        );
-    final (state, elapsed, distanceM, title) = snapshot;
+    final snapshot = context.select<WorkoutController, (RunState, String)>(
+      (w) => (w.state, w.title),
+    );
+    final (state, title) = snapshot;
     if (state == RunState.idle) return const SizedBox.shrink();
 
     final wc = context.read<WorkoutController>();
@@ -240,8 +239,8 @@ class _WorkoutMiniBarState extends State<WorkoutMiniBar>
                                           'Start za ${wc.countdown} s',
                                           'Starting in ${wc.countdown} s',
                                         )
-                                      : '${fmtDuration(elapsed)} · '
-                                            '${(distanceM / 1000).toStringAsFixed(2)} km · '
+                                      : '${fmtDuration(wc.elapsed)} · '
+                                            '${(wc.distanceM / 1000).toStringAsFixed(2)} km · '
                                             '${speed.toStringAsFixed(1)} km/h'
                                             '${hr == null ? '' : ' · $hr bpm'}',
                                   maxLines: 1,
@@ -1633,23 +1632,26 @@ class _Metrics extends StatelessWidget {
         visibleTiles.add(tiles[i]);
       }
     }
-    return GridView(
-      gridDelegate: compact
-          ? const SliverGridDelegateWithFixedCrossAxisCount(
-              crossAxisCount: 3,
-              mainAxisExtent: 64,
-              mainAxisSpacing: 6,
-              crossAxisSpacing: 6,
-            )
-          : const SliverGridDelegateWithMaxCrossAxisExtent(
-              maxCrossAxisExtent: 150,
-              mainAxisExtent: 80,
-              mainAxisSpacing: 8,
-              crossAxisSpacing: 8,
-            ),
-      shrinkWrap: true,
-      physics: const NeverScrollableScrollPhysics(),
-      children: visibleTiles,
+    // Ręczna geometria zamiast GridView: brak viewportu/slivera przy każdym
+    // slowPulse, ta sama szerokość/wysokość kafelków co poprzedni delegate.
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final spacing = compact ? 6.0 : 8.0;
+        final height = compact ? 64.0 : 80.0;
+        final width = constraints.maxWidth;
+        final columns = compact
+            ? 3
+            : (width / (150 + spacing)).ceil().clamp(1, 8);
+        final tileWidth = (width - spacing * (columns - 1)) / columns;
+        return Wrap(
+          spacing: spacing,
+          runSpacing: spacing,
+          children: [
+            for (final tile in visibleTiles)
+              SizedBox(width: tileWidth, height: height, child: tile),
+          ],
+        );
+      },
     );
   }
 }
@@ -1659,7 +1661,9 @@ class _Controls extends StatelessWidget {
   const _Controls({this.hideManualIncline = false});
 
   static const _speedPresets = [3.0, 5.0, 6.5, 8.0, 10.0, 12.0];
+  static const _speedPresetLabels = ['3', '5', '6.5', '8', '10', '12'];
   static const _inclinePresets = [0.0, 3.0, 6.0, 9.0, 12.0];
+  static const _inclinePresetLabels = ['0%', '3%', '6%', '9%', '12%'];
 
   @override
   Widget build(BuildContext context) {
@@ -1704,10 +1708,10 @@ class _Controls extends StatelessWidget {
             runSpacing: 6,
             alignment: WrapAlignment.center,
             children: [
-              for (final sp in _speedPresets)
+              for (var i = 0; i < _speedPresets.length; i++)
                 ActionChip(
-                  label: Text(sp.toStringAsFixed(sp % 1 == 0 ? 0 : 1)),
-                  onPressed: () => wc.setSpeed(sp),
+                  label: Text(_speedPresetLabels[i]),
+                  onPressed: () => wc.setSpeed(_speedPresets[i]),
                 ),
             ],
           ),
@@ -1752,10 +1756,10 @@ class _Controls extends StatelessWidget {
               spacing: 6,
               alignment: WrapAlignment.center,
               children: [
-                for (final inc in _inclinePresets)
+                for (var i = 0; i < _inclinePresets.length; i++)
                   ActionChip(
-                    label: Text('${inc.toStringAsFixed(0)}%'),
-                    onPressed: () => wc.setIncline(inc),
+                    label: Text(_inclinePresetLabels[i]),
+                    onPressed: () => wc.setIncline(_inclinePresets[i]),
                   ),
               ],
             ),

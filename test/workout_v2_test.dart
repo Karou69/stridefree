@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:stride_free/background.dart';
 import 'package:stride_free/device_manager.dart';
 import 'package:stride_free/main.dart';
+import 'package:stride_free/models.dart';
 import 'package:stride_free/screens/home.dart';
 import 'package:stride_free/screens/settings.dart';
 import 'package:stride_free/screens/workout.dart';
@@ -93,6 +94,24 @@ void main() {
     h.settings.setUiScalePercent(UiScale.autoPercent);
     expect(prefs.getInt('uiScalePct'), 0);
     expect(SettingsStore().uiScalePercent, 0);
+  });
+
+  test('BLE duplicate packet subset check avoids merge work', () {
+    const merged = TreadmillData(
+      speedKmh: 8.5,
+      totalDistanceM: 1234,
+      heartRate: 141,
+      hardwarePaused: false,
+    );
+    expect(
+      const TreadmillData(speedKmh: 8.5, heartRate: 141).isSubsetOf(merged),
+      isTrue,
+    );
+    expect(const TreadmillData(speedKmh: 8.6).isSubsetOf(merged), isFalse);
+    expect(
+      const TreadmillData(hardwarePaused: true).isSubsetOf(merged),
+      isFalse,
+    );
   });
 
   test('notification gate throttles to 5 second buckets', () {

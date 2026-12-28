@@ -226,7 +226,16 @@ class _RootNavState extends State<RootNav> {
         body: Center(
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 900),
-            child: IndexedStack(index: selected, children: pages),
+            child: IndexedStack(
+              index: selected,
+              children: [
+                for (var i = 0; i < pages.length; i++)
+                  TickerMode(
+                    enabled: selected == i,
+                    child: RepaintBoundary(child: pages[i]),
+                  ),
+              ],
+            ),
           ),
         ),
         bottomNavigationBar: Column(

@@ -447,8 +447,8 @@ class FtmsTreadmill extends Treadmill {
             _wasPaused = true;
           }
 
+          if (parsed.isSubsetOf(_merged)) return;
           final next = _merged.merge(parsed);
-          if (next.sameValuesAs(_merged)) return;
           _merged = next;
           _data.add(_merged);
         }),
@@ -855,7 +855,7 @@ class SimulatedTreadmill extends Treadmill {
         : (70 + _speed * 8 + _incline * 2 + _rnd.nextInt(4)).round();
     _data.add(
       TreadmillData(
-        speedKmh: double.parse(_speed.toStringAsFixed(1)),
+        speedKmh: (_speed * 10).round() / 10,
         inclinePct: _incline,
         totalDistanceM: _dist.round(),
         heartRate: hr,

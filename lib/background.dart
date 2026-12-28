@@ -175,6 +175,7 @@ class WorkoutBackground {
   /// Czy Android przyznał POST_NOTIFICATIONS. Bez zgody service nadal działa
   /// dla BLE, ale system może ukryć powiadomienie.
   static bool notificationPermissionGranted = false;
+  static bool _permissionKnown = false;
 
   static void bindActions(WorkoutNotificationActionHandler handler) {
     _actionHandler = handler;
@@ -225,16 +226,19 @@ class WorkoutBackground {
     final seq = ++_opSeq;
     try {
       _init();
-      var permission =
-          await FlutterForegroundTask.checkNotificationPermission();
-      if (seq != _opSeq) return;
-      if (permission != NotificationPermission.granted) {
-        permission =
-            await FlutterForegroundTask.requestNotificationPermission();
+      if (!_permissionKnown || !notificationPermissionGranted) {
+        var permission =
+            await FlutterForegroundTask.checkNotificationPermission();
         if (seq != _opSeq) return;
+        if (permission != NotificationPermission.granted) {
+          permission =
+              await FlutterForegroundTask.requestNotificationPermission();
+          if (seq != _opSeq) return;
+        }
+        notificationPermissionGranted =
+            permission == NotificationPermission.granted;
+        _permissionKnown = true;
       }
-      notificationPermissionGranted =
-          permission == NotificationPermission.granted;
 
       final title = snapshot.title;
       final text = snapshot.text;
@@ -279,6 +283,7 @@ class WorkoutBackground {
     _opSeq++;
     _running = false;
     _gate.reset();
+    _permissionKnown = false;
     if (!_initialized) return;
     await _stopServiceSafe();
   }

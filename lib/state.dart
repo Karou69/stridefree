@@ -820,13 +820,23 @@ class WorkoutController extends ChangeNotifier {
 
   WorkoutController(this.dev, this.settings, this.history, {this.programs}) {
     _lifecycle = AppLifecycleListener(
-      onShow: () => _publishNotification(force: true),
-      onResume: () => _publishNotification(force: true),
+      onShow: () {
+        if (active) WakelockPlus.enable().catchError((_) {});
+        _publishNotification(force: true);
+      },
+      onResume: () {
+        if (active) WakelockPlus.enable().catchError((_) {});
+        _publishNotification(force: true);
+      },
       onHide: () {
+        // Ekran nie musi świecić, gdy aplikacja jest w tle; foreground
+        // service nadal trzyma proces/BLE, a powiadomienie pokazuje stan.
+        WakelockPlus.disable().catchError((_) {});
         _autosave();
         _publishNotification(force: true);
       },
       onPause: () {
+        WakelockPlus.disable().catchError((_) {});
         _autosave();
         _publishNotification(force: true);
       },
@@ -860,7 +870,7 @@ class WorkoutController extends ChangeNotifier {
   double _lastSentIncline = double.nan;
   bool _waitingResumeRamp = false;
   bool _hardwareControlSuspended = false;
-  DateTime? _resumeWaitUntil;
+  int _resumeWaitUntilMs = -1;
   bool _disposed = false;
   bool _appActionInFlight = false;
   Timer? _stopRetryTimer;
@@ -899,7 +909,7 @@ class WorkoutController extends ChangeNotifier {
   int? _lastDeviceDist;
   bool _usingDeviceDist = false;
   int? _lastDeviceElapsed;
-  DateTime? _lastDataAt;
+  int _lastDataAtMs = -1;
 
   static const _gapThreshold = 15.0;
   double _pendingGap = 0;
@@ -909,8 +919,11 @@ class WorkoutController extends ChangeNotifier {
   DateTime? _startTime;
 
   double _accumSec = 0;
-  DateTime? _runningSince;
-  DateTime? _lastTick;
+  static final Stopwatch _clock = Stopwatch()..start();
+  int _runningSinceMs = -1;
+  int _lastTickMs = -1;
+  int _lastNotificationKey = -1;
+  String? _activeTitle;
   int _nextSampleAt = 5;
   int _lastSavedAt = 0;
 
@@ -992,12 +1005,16 @@ class WorkoutController extends ChangeNotifier {
 
   double? get paceMinPerKm => speed < 0.5 ? null : 60 / speed;
 
+  @pragma('vm:prefer-inline')
   int _elapsedNow() {
-    final run = _runningSince == null
-        ? 0.0
-        : DateTime.now().difference(_runningSince!).inMilliseconds / 1000;
-    return (_accumSec + run).floor();
+    final runMs = _runningSinceMs < 0
+        ? 0
+        : _clock.elapsedMilliseconds - _runningSinceMs;
+    return (_accumSec + runMs / 1000).floor();
   }
+
+  @pragma('vm:prefer-inline')
+  static double _tenths(double v) => (v * 10).round() / 10;
 
   Segment? get currentSegment =>
       (program != null &&
@@ -1031,6 +1048,7 @@ class WorkoutController extends ChangeNotifier {
   }
 
   String get title =>
+      _activeTitle ??
       program?.name ??
       (goal.type == GoalType.none
           ? tx('Swobodny bieg', 'Free Run')
@@ -1059,6 +1077,9 @@ class WorkoutController extends ChangeNotifier {
         (pausedBySafetyKey ? WorkoutNotificationFlags.safetyStop : 0) |
         (pausedByDisconnect ? WorkoutNotificationFlags.disconnected : 0) |
         (pausedByHardware ? WorkoutNotificationFlags.hardwarePaused : 0);
+    final key = ((elapsed ~/ 5) << 8) | flags;
+    if (!force && key == _lastNotificationKey) return;
+    _lastNotificationKey = key;
     WorkoutBackground.publish(
       WorkoutNotificationSnapshot(
         title: title,
@@ -1111,6 +1132,7 @@ class WorkoutController extends ChangeNotifier {
     workoutSummaryPending = false;
     lastFinished = null;
     WakelockPlus.enable().catchError((_) {});
+    _activeTitle = title;
     state = RunState.countdown;
     countdown = 3;
     _publishNotification(force: true);
@@ -1142,7 +1164,7 @@ class WorkoutController extends ChangeNotifier {
     _lastSentIncline = double.nan;
     _waitingResumeRamp = false;
     _hardwareControlSuspended = false;
-    _resumeWaitUntil = null;
+    _resumeWaitUntilMs = -1;
     _nextHrAdjustAt = 45;
     _manualSpeedHoldUntil = 0;
     _usedExternalBand = dev.hrm != null;
@@ -1154,14 +1176,16 @@ class WorkoutController extends ChangeNotifier {
     _lastDeviceDist = null;
     _usingDeviceDist = false;
     _lastDeviceElapsed = null;
-    _lastDataAt = null;
+    _lastDataAtMs = -1;
     _pendingGap = 0;
     _lastV = _lastInc = 0;
     _lastDeviceSteps = null;
     _usingDeviceSteps = false;
     _accumSec = 0;
-    _runningSince = null;
-    _lastTick = null;
+    _runningSinceMs = -1;
+    _lastTickMs = -1;
+    _lastNotificationKey = -1;
+    _activeTitle = null;
     _nextSampleAt = 5;
     _lastSavedAt = 0;
     pausedByDisconnect = false;
@@ -1196,9 +1220,10 @@ class WorkoutController extends ChangeNotifier {
       return;
     }
     _startTime = DateTime.now();
-    _runningSince = _startTime;
-    _lastTick = _startTime;
-    _lastDataAt = _startTime;
+    final nowMs = _clock.elapsedMilliseconds;
+    _runningSinceMs = nowMs;
+    _lastTickMs = nowMs;
+    _lastDataAtMs = nowMs;
     state = RunState.running;
     dev.keepAlive = true;
     dev.setTrainingState(true);
@@ -1251,11 +1276,9 @@ class WorkoutController extends ChangeNotifier {
     _onTreadmillHardwareStatusChanged(d);
     if (state != RunState.running) return;
 
-    final now = DateTime.now();
-    final sinceData = _lastDataAt == null
-        ? 0.0
-        : now.difference(_lastDataAt!).inMilliseconds / 1000;
-    _lastDataAt = now;
+    final nowMs = _clock.elapsedMilliseconds;
+    final sinceData = _lastDataAtMs < 0 ? 0.0 : (nowMs - _lastDataAtMs) / 1000;
+    _lastDataAtMs = nowMs;
 
     if (sinceData > _gapThreshold) {
       final e = d.elapsedS;
@@ -1340,7 +1363,7 @@ class WorkoutController extends ChangeNotifier {
   void _pauseFromHardware({bool safety = false, double? reportedSpeedKmh}) {
     if (state != RunState.running) return;
     _waitingResumeRamp = false;
-    _resumeWaitUntil = null;
+    _resumeWaitUntilMs = -1;
     _pauseClock();
     state = RunState.paused;
     _stopProgressTimer();
@@ -1367,13 +1390,13 @@ class WorkoutController extends ChangeNotifier {
     _pendingGap = 0;
     _lastDeviceDist = null;
     _lastDeviceSteps = null;
-    _lastDataAt = DateTime.now();
+    _lastDataAtMs = _clock.elapsedMilliseconds;
     _lastDeviceElapsed = null;
     _zeroSpeedSec = 0;
     _resumeClock();
     state = RunState.running;
     _waitingResumeRamp = false;
-    _resumeWaitUntil = null;
+    _resumeWaitUntilMs = -1;
     _hardwareControlSuspended = true;
     final (minS, maxS) = _speedBounds(dev.treadmill);
     _commandedSpeed =
@@ -1422,21 +1445,20 @@ class WorkoutController extends ChangeNotifier {
       return;
     }
 
-    final now = DateTime.now();
-    var dt = now.difference(_lastTick ?? now).inMilliseconds / 1000;
-    _lastTick = now;
+    final nowMs = _clock.elapsedMilliseconds;
+    var dt = _lastTickMs < 0 ? 0.0 : (nowMs - _lastTickMs) / 1000;
+    _lastTickMs = nowMs;
     elapsed = _elapsedNow();
     if (dt > _gapThreshold) {
       final dataAlreadyBack =
-          _lastDataAt != null &&
-          now.difference(_lastDataAt!).inMilliseconds / 1000 < dt;
+          _lastDataAtMs >= 0 && (nowMs - _lastDataAtMs) / 1000 < dt;
       if (!dataAlreadyBack) _pendingGap = dt;
       dt = 0;
     }
 
-    final staleDataSec = _lastDataAt == null
+    final staleDataSec = _lastDataAtMs < 0
         ? 0.0
-        : now.difference(_lastDataAt!).inMilliseconds / 1000;
+        : (nowMs - _lastDataAtMs) / 1000;
 
     if (!_waitingResumeRamp &&
         elapsed >= 6 &&
@@ -1539,10 +1561,10 @@ class WorkoutController extends ChangeNotifier {
       hrSamples.add(h ?? 0);
       _nextSampleAt += 5;
     }
-    if (elapsed - _lastSavedAt >= 5) {
+    _publishNotification();
+    if (elapsed - _lastSavedAt >= 20) {
       _lastSavedAt = elapsed;
       _autosave();
-      _publishNotification();
     }
 
     if (_segmentEnds.isNotEmpty) {
@@ -1571,7 +1593,7 @@ class WorkoutController extends ChangeNotifier {
           f[FSlot.param3] = maxS;
           _core.runBytecode(TrainingBytecode.segmentRamp);
           final desired = f[FSlot.bytecodeSpeed].clamp(minS, maxS);
-          targetSpeed = double.parse(desired.toStringAsFixed(1));
+          targetSpeed = _tenths(desired);
         }
       }
     } else if (goal.type == GoalType.hrZone) {
@@ -1596,11 +1618,10 @@ class WorkoutController extends ChangeNotifier {
     }
 
     if (_waitingResumeRamp) {
-      final timedOut =
-          _resumeWaitUntil != null && now.isAfter(_resumeWaitUntil!);
+      final timedOut = _resumeWaitUntilMs >= 0 && nowMs > _resumeWaitUntilMs;
       if (v >= 0.3 || timedOut) {
         _waitingResumeRamp = false;
-        _resumeWaitUntil = null;
+        _resumeWaitUntilMs = -1;
         final minS = dev.treadmill?.minSpeed ?? 1.0;
         _commandedSpeed = v >= 0.3 ? v : minS;
         _lastSentSpeed = -1;
@@ -1850,7 +1871,7 @@ class WorkoutController extends ChangeNotifier {
       }
     }
 
-    next = double.parse(next.clamp(minS, maxS).toStringAsFixed(1));
+    next = _tenths(next.clamp(minS, maxS));
     _commandedSpeed = next;
 
     final commandSpeed = calibratedTreadmillCommandSpeed(
@@ -1868,17 +1889,17 @@ class WorkoutController extends ChangeNotifier {
   }
 
   void _pauseClock() {
-    if (_runningSince != null) {
-      _accumSec +=
-          DateTime.now().difference(_runningSince!).inMilliseconds / 1000;
-      _runningSince = null;
+    if (_runningSinceMs >= 0) {
+      _accumSec += (_clock.elapsedMilliseconds - _runningSinceMs) / 1000;
+      _runningSinceMs = -1;
     }
     elapsed = _accumSec.floor();
   }
 
   void _resumeClock() {
-    _runningSince = DateTime.now();
-    _lastTick = _runningSince;
+    final nowMs = _clock.elapsedMilliseconds;
+    _runningSinceMs = nowMs;
+    _lastTickMs = nowMs;
   }
 
   void _stopProgressTimer() {
@@ -1928,7 +1949,7 @@ class WorkoutController extends ChangeNotifier {
     if (state == RunState.idle) return;
     final t = dev.treadmill;
     final (minS, maxS) = _speedBounds(t);
-    targetSpeed = double.parse(kmh.clamp(minS, maxS).toStringAsFixed(1));
+    targetSpeed = _tenths(kmh.clamp(minS, maxS));
     if (_hardwareControlSuspended) {
       if (fromAutoCtrl) {
         notifyListeners();
@@ -2024,7 +2045,7 @@ class WorkoutController extends ChangeNotifier {
 
     _stopRetryTimer?.cancel();
     _waitingResumeRamp = false;
-    _resumeWaitUntil = null;
+    _resumeWaitUntilMs = -1;
     _pauseClock();
     state = RunState.paused;
     _stopProgressTimer();
@@ -2078,13 +2099,13 @@ class WorkoutController extends ChangeNotifier {
     _pendingGap = 0;
     _lastDeviceDist = null;
     _lastDeviceSteps = null;
-    _lastDataAt = DateTime.now();
+    _lastDataAtMs = _clock.elapsedMilliseconds;
     _lastDeviceElapsed = null;
     _resumeClock();
     state = RunState.running;
     dev.setTrainingState(true);
     _waitingResumeRamp = true;
-    _resumeWaitUntil = DateTime.now().add(const Duration(milliseconds: 6000));
+    _resumeWaitUntilMs = _clock.elapsedMilliseconds + 6000;
     _commandedSpeed = t.minSpeed;
     _lastSentSpeed = -1;
     _lastSentIncline = double.nan;
@@ -2186,7 +2207,7 @@ class WorkoutController extends ChangeNotifier {
     _lastSentSpeed = -1;
     _lastSentIncline = double.nan;
     _waitingResumeRamp = false;
-    _resumeWaitUntil = null;
+    _resumeWaitUntilMs = -1;
     pausedByDisconnect = false;
     pausedByHardware = false;
     pausedBySafetyKey = false;
@@ -2205,6 +2226,8 @@ class WorkoutController extends ChangeNotifier {
         }
       });
     }
+    _activeTitle = null;
+    _lastNotificationKey = -1;
     WakelockPlus.disable().catchError((_) {});
     WorkoutBackground.stop();
 
