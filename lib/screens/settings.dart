@@ -35,19 +35,23 @@ class SettingsScreen extends StatelessWidget {
         padding: const EdgeInsets.fromLTRB(16, 0, 16, 32),
         children: [
           _Section(tx('Język', 'Language'), [
-            SegmentedButton<String>(
-              segments: [
-                ButtonSegment(
-                  value: 'system',
-                  label: Text(tx('Systemowy', 'System')),
-                ),
-                const ButtonSegment(value: 'pl', label: Text('Polski')),
-                const ButtonSegment(value: 'en', label: Text('English')),
-              ],
-              selected: {s.language},
-              onSelectionChanged: workoutActive
-                  ? null
-                  : (v) => s.setLanguage(v.first),
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
+              child: SegmentedButton<String>(
+                segments: [
+                  ButtonSegment(
+                    value: 'system',
+                    label: Text(tx('Systemowy', 'System')),
+                  ),
+                  const ButtonSegment(value: 'pl', label: Text('Polski')),
+                  const ButtonSegment(value: 'en', label: Text('English')),
+                ],
+                selected: {s.language},
+                onSelectionChanged: workoutActive
+                    ? null
+                    : (v) => s.setLanguage(v.first),
+              ),
             ),
             if (workoutActive)
               Text(
@@ -117,8 +121,10 @@ class SettingsScreen extends StatelessWidget {
                       label: '$effective%',
                       onChanged: (v) => s.setUiScalePercent(v.round()),
                     ),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.end,
+                    Wrap(
+                      alignment: WrapAlignment.end,
+                      spacing: 8,
+                      runSpacing: 4,
                       children: [
                         ChoiceChip(
                           label: Text(tx('Auto', 'Auto')),
@@ -126,7 +132,6 @@ class SettingsScreen extends StatelessWidget {
                           onSelected: (_) =>
                               s.setUiScalePercent(UiScale.autoPercent),
                         ),
-                        const SizedBox(width: 8),
                         TextButton(
                           onPressed: () => s.setUiScalePercent(100),
                           child: Text(tx('Reset 100%', 'Reset 100%')),

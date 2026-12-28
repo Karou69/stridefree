@@ -96,6 +96,95 @@ void main() {
     expect(SettingsStore().uiScalePercent, 0);
   });
 
+  testWidgets('UI scale changes rendered size and hit test', (tester) async {
+    const targetKey = ValueKey('ui-scale-target');
+    var taps = 0;
+
+    Future<void> pumpScale(
+      int percent, {
+      Size physicalSize = const Size(400, 300),
+      double devicePixelRatio = 1,
+    }) async {
+      tester.view.physicalSize = physicalSize;
+      tester.view.devicePixelRatio = devicePixelRatio;
+      await tester.pumpWidget(
+        MaterialApp(
+          builder: (context, child) =>
+              UiScaleScope(percent: percent, child: child!),
+          home: Align(
+            alignment: Alignment.topLeft,
+            child: SizedBox(
+              key: targetKey,
+              width: 100,
+              height: 50,
+              child: ElevatedButton(
+                onPressed: () => taps++,
+                child: const Text('X'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+    }
+
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await pumpScale(200);
+    var rect = tester.getRect(find.byKey(targetKey));
+    expect(rect.width, closeTo(200, 0.01));
+    expect(rect.height, closeTo(100, 0.01));
+    // Punkt wewnątrz przeskalowanego przycisku, ale poza jego
+    // nieprzeskalowanym rozmiarem 100x50.
+    await tester.tapAt(const Offset(150, 75));
+    await tester.pump();
+    expect(taps, 1);
+
+    await pumpScale(80);
+    rect = tester.getRect(find.byKey(targetKey));
+    expect(rect.width, closeTo(80, 0.01));
+    expect(rect.height, closeTo(40, 0.01));
+
+    await pumpScale(160);
+    rect = tester.getRect(find.byKey(targetKey));
+    expect(rect.width, closeTo(160, 0.01));
+    expect(rect.height, closeTo(80, 0.01));
+
+    await pumpScale(100);
+    rect = tester.getRect(find.byKey(targetKey));
+    expect(rect.width, closeTo(100, 0.01));
+    expect(rect.height, closeTo(50, 0.01));
+    expect(
+      find.descendant(
+        of: find.byType(UiScaleScope),
+        matching: find.byType(Transform),
+      ),
+      findsNothing,
+    );
+
+    // Tablet Auto: 800 dp najkrótszego boku daje ok. 133,3%, zarówno
+    // w portrait, jak i landscape.
+    await pumpScale(
+      UiScale.autoPercent,
+      physicalSize: const Size(1600, 2560),
+      devicePixelRatio: 2,
+    );
+    rect = tester.getRect(find.byKey(targetKey));
+    expect(rect.width, closeTo(133.33, 0.01));
+    expect(rect.height, closeTo(66.67, 0.01));
+
+    await pumpScale(
+      UiScale.autoPercent,
+      physicalSize: const Size(2560, 1600),
+      devicePixelRatio: 2,
+    );
+    rect = tester.getRect(find.byKey(targetKey));
+    expect(rect.width, closeTo(133.33, 0.01));
+    expect(rect.height, closeTo(66.67, 0.01));
+    expect(tester.takeException(), isNull);
+  });
+
   test('BLE duplicate packet subset check avoids merge work', () {
     const merged = TreadmillData(
       speedKmh: 8.5,
@@ -246,6 +335,34 @@ void main() {
         .first;
     await tester.drag(settingsScrollable, const Offset(0, -3000));
     await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+  });
+
+  testWidgets('phone manual 200% renders app in portrait and landscape', (
+    tester,
+  ) async {
+    final h = _Harness();
+    await h.init(values: const {'lang': 'pl', 'uiScalePct': 200});
+    addTearDown(h.dispose);
+    tester.view.physicalSize = const Size(824, 1830);
+    tester.view.devicePixelRatio = 2;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(h.app(const StrideFreeApp()));
+    await tester.pump();
+    expect(MediaQuery.of(tester.element(find.byType(RootNav))).size.width, 206);
+    expect(tester.takeException(), isNull);
+
+    tester.view.physicalSize = const Size(1830, 824);
+    await tester.pump();
+    expect(
+      MediaQuery.of(tester.element(find.byType(RootNav))).size.height,
+      206,
+    );
     expect(tester.takeException(), isNull);
 
     await tester.pumpWidget(const SizedBox.shrink());

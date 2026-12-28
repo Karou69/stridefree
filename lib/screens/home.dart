@@ -87,10 +87,14 @@ class _HomeScreenState extends State<HomeScreen> {
             children: [
               Row(
                 children: [
-                  Text(
-                    'Stride',
-                    style: Theme.of(context).textTheme.headlineMedium
-                        ?.copyWith(fontWeight: FontWeight.w800),
+                  Flexible(
+                    child: Text(
+                      'Stride',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.headlineMedium
+                          ?.copyWith(fontWeight: FontWeight.w800),
+                    ),
                   ),
                   const SizedBox(width: 8),
                   Container(
@@ -113,22 +117,29 @@ class _HomeScreenState extends State<HomeScreen> {
                   ),
                   const Spacer(),
                   if (league != null)
-                    ActionChip(
-                      visualDensity: VisualDensity.compact,
-                      avatar: Text(
-                        league.tierBadge,
-                        style: const TextStyle(fontSize: 14),
-                      ),
-                      label: Text(
-                        '#${league.rankInLeague}',
-                        style: const TextStyle(fontWeight: FontWeight.w800),
-                      ),
-                      onPressed: () => Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (_) => LeaderboardScreen(
-                            sessions: context.read<HistoryStore>().sessions,
-                            userName: runnerName,
+                    Flexible(
+                      child: Align(
+                        alignment: Alignment.centerRight,
+                        child: ActionChip(
+                          visualDensity: VisualDensity.compact,
+                          avatar: Text(
+                            league.tierBadge,
+                            style: const TextStyle(fontSize: 14),
+                          ),
+                          label: Text(
+                            '#${league.rankInLeague}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontWeight: FontWeight.w800),
+                          ),
+                          onPressed: () => Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                              builder: (_) => LeaderboardScreen(
+                                sessions: context.read<HistoryStore>().sessions,
+                                userName: runnerName,
+                              ),
+                            ),
                           ),
                         ),
                       ),
@@ -709,9 +720,14 @@ class _WeeklyGoalCard extends StatelessWidget {
                     tx('Ten tydzień', 'This week'),
                     style: TextStyle(color: cs.onSurfaceVariant),
                   ),
-                  Text(
-                    '${weekKm.toStringAsFixed(1)} / ${weeklyGoalKm.toStringAsFixed(0)} km',
-                    style: Theme.of(context).textTheme.titleLarge,
+                  FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      '${weekKm.toStringAsFixed(1)} / ${weeklyGoalKm.toStringAsFixed(0)} km',
+                      maxLines: 1,
+                      style: Theme.of(context).textTheme.titleLarge,
+                    ),
                   ),
                   const SizedBox(height: 4),
                   Row(
@@ -724,11 +740,15 @@ class _WeeklyGoalCard extends StatelessWidget {
                             : cs.onSurfaceVariant,
                       ),
                       const SizedBox(width: 4),
-                      Text(
-                        isEn
-                            ? '$streakDays-day streak'
-                            : '$streakDays ${plPlural(streakDays, 'dzień', 'dni', 'dni')} serii',
-                        style: TextStyle(color: cs.onSurfaceVariant),
+                      Expanded(
+                        child: Text(
+                          isEn
+                              ? '$streakDays-day streak'
+                              : '$streakDays ${plPlural(streakDays, 'dzień', 'dni', 'dni')} serii',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(color: cs.onSurfaceVariant),
+                        ),
                       ),
                     ],
                   ),

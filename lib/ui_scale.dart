@@ -1,6 +1,6 @@
-// Skalowanie całego UI przez wirtualne DPI: mniejszy rozmiar logiczny +
-// proporcjonalnie większy devicePixelRatio. Zero Transform.scale, więc
-// hit-test, tekst, ikony, paddingi i layout skalują się jednym mechanizmem.
+// Skalowanie całego UI: dziecko dostaje mniejszy/większy rozmiar logiczny,
+// a Transform.scale mapuje je na rzeczywisty viewport. Sama podmiana
+// MediaQuery nie wystarcza, bo nie zmienia constraints z View.
 import 'package:flutter/widgets.dart';
 
 abstract final class UiScale {
@@ -35,7 +35,10 @@ abstract final class UiScale {
 
   static MediaQueryData apply(MediaQueryData mq, int percent) {
     final scale = effective(percent, mq.size.shortestSide);
-    if (scale == 1) return mq;
+    return scale == 1 ? mq : _applyScale(mq, scale);
+  }
+
+  static MediaQueryData _applyScale(MediaQueryData mq, double scale) {
     final inv = 1 / scale;
     EdgeInsets div(EdgeInsets e) => EdgeInsets.fromLTRB(
       e.left * inv,
@@ -63,8 +66,31 @@ class UiScaleScope extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final mq = MediaQuery.of(context);
-    final scaled = UiScale.apply(mq, percent);
-    if (identical(scaled, mq)) return child;
-    return MediaQuery(data: scaled, child: child);
+    final scale = UiScale.effective(percent, mq.size.shortestSide);
+    if (scale == 1) return child;
+
+    final logicalSize = Size(mq.size.width / scale, mq.size.height / scale);
+    return SizedBox.expand(
+      child: ClipRect(
+        child: OverflowBox(
+          alignment: Alignment.topLeft,
+          minWidth: logicalSize.width,
+          maxWidth: logicalSize.width,
+          minHeight: logicalSize.height,
+          maxHeight: logicalSize.height,
+          child: Transform.scale(
+            scale: scale,
+            alignment: Alignment.topLeft,
+            child: SizedBox.fromSize(
+              size: logicalSize,
+              child: MediaQuery(
+                data: UiScale._applyScale(mq, scale),
+                child: child,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 }
