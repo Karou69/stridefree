@@ -48,6 +48,12 @@ class _HomeScreenState extends State<HomeScreen> {
     final connected = context.select<BleDeviceManager, bool>(
       (d) => d.connected,
     );
+    final workoutActive = context.select<WorkoutController, bool>(
+      (w) => w.active,
+    );
+    final workoutSummaryPending = context.select<WorkoutController, bool>(
+      (w) => w.workoutSummaryPending,
+    );
     final error = context.select<BleDeviceManager, String?>((d) => d.error);
     final maxHr = context.select<SettingsStore, int>((s) => s.maxHr);
     final hasAiKey = context.select<SettingsStore, bool>(
@@ -83,9 +89,8 @@ class _HomeScreenState extends State<HomeScreen> {
                 children: [
                   Text(
                     'Stride',
-                    style: Theme.of(context).textTheme.headlineMedium?.copyWith(
-                      fontWeight: FontWeight.w800,
-                    ),
+                    style: Theme.of(context).textTheme.headlineMedium
+                        ?.copyWith(fontWeight: FontWeight.w800),
                   ),
                   const SizedBox(width: 8),
                   Container(
@@ -278,17 +283,37 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
               ],
               const SizedBox(height: 16),
+              if (workoutSummaryPending) ...[
+                SizedBox(
+                  height: 56,
+                  child: FilledButton.tonalIcon(
+                    icon: const Icon(Icons.summarize_rounded),
+                    label: Text(
+                      tx(
+                        'Zobacz podsumowanie treningu',
+                        'View workout summary',
+                      ),
+                    ),
+                    onPressed: () => openPendingWorkoutSummary(context),
+                  ),
+                ),
+                const SizedBox(height: 12),
+              ],
               SizedBox(
                 height: 64,
                 child: FilledButton.icon(
                   icon: Icon(
-                    goalType == GoalType.aiCoach
+                    workoutActive
+                        ? Icons.keyboard_arrow_up_rounded
+                        : goalType == GoalType.aiCoach
                         ? Icons.auto_awesome
                         : Icons.play_arrow_rounded,
                     size: 30,
                   ),
                   label: Text(
-                    connected
+                    workoutActive
+                        ? tx('Wróć do treningu', 'Back to workout')
+                        : connected
                         ? (goalType == GoalType.aiCoach
                               ? tx('Start z Trenerem AI', 'Start with AI Coach')
                               : tx('Start', 'Start'))
@@ -301,7 +326,9 @@ class _HomeScreenState extends State<HomeScreen> {
                       fontWeight: FontWeight.w700,
                     ),
                   ),
-                  onPressed: connected
+                  onPressed: workoutActive
+                      ? () => openWorkoutScreen(context)
+                      : connected
                       ? () {
                           final safeCeiling = aiHrCeiling
                               .clamp(110.0, maxHr.toDouble())
@@ -773,6 +800,9 @@ class _DeviceCard extends StatelessWidget {
       (d) => d.hrmBattery,
     );
     final showHr = context.select<SettingsStore, bool>((s) => s.showHeartRate);
+    final workoutActive = context.select<WorkoutController, bool>(
+      (w) => w.active,
+    );
     final cs = Theme.of(context).colorScheme;
     return Card(
       child: Column(
@@ -822,7 +852,7 @@ class _DeviceCard extends StatelessWidget {
                   )
                 : t != null
                 ? TextButton(
-                    onPressed: dev.disconnectTreadmill,
+                    onPressed: workoutActive ? null : dev.disconnectTreadmill,
                     child: Text(tx('Rozłącz', 'Disconnect')),
                   )
                 : null,
@@ -882,7 +912,7 @@ class _DeviceCard extends StatelessWidget {
                   : null,
               trailing: hrm != null
                   ? TextButton(
-                      onPressed: dev.disconnectHrm,
+                      onPressed: workoutActive ? null : dev.disconnectHrm,
                       child: Text(tx('Rozłącz', 'Disconnect')),
                     )
                   : TextButton(

@@ -18,12 +18,46 @@ import '../track_view.dart';
 import '../widgets.dart';
 import 'history.dart';
 
+/// Opens the existing full-screen workout. Minimizing only pops this route;
+/// [WorkoutController] keeps owning the timers, device streams and coach.
+Future<void> openWorkoutScreen(BuildContext context) async {
+  final wc = context.read<WorkoutController>();
+  if (!wc.active || wc.workoutScreenVisible) return;
+  wc.setWorkoutScreenVisible(true);
+  try {
+    await Navigator.of(context).push(
+      MaterialPageRoute(
+        fullscreenDialog: true,
+        builder: (_) => const WorkoutScreen(),
+      ),
+    );
+  } finally {
+    wc.setWorkoutScreenVisible(false);
+  }
+}
+
+Future<void> openPendingWorkoutSummary(BuildContext context) async {
+  final wc = context.read<WorkoutController>();
+  final session = wc.lastFinished;
+  if (session == null || !wc.workoutSummaryPending) return;
+  wc.clearWorkoutSummaryPending();
+  await Navigator.of(context).push(
+    MaterialPageRoute(
+      builder: (_) => SessionDetailScreen(session: session, isSummary: true),
+    ),
+  );
+}
+
 Future<void> startWorkout(
   BuildContext context, {
   WorkoutProgram? program,
   Goal goal = Goal.none,
 }) async {
   final wc = context.read<WorkoutController>();
+  if (wc.active) {
+    await openWorkoutScreen(context);
+    return;
+  }
   if (!context.read<BleDeviceManager>().connected) {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
@@ -52,12 +86,124 @@ Future<void> startWorkout(
     );
     return;
   }
-  await Navigator.of(context).push(
-    MaterialPageRoute(
-      fullscreenDialog: true,
-      builder: (_) => const WorkoutScreen(),
-    ),
-  );
+  await openWorkoutScreen(context);
+}
+
+/// Compact workout bar shown above the root navigation while the full
+/// workout screen is minimized.
+class WorkoutMiniBar extends StatelessWidget {
+  const WorkoutMiniBar({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final snapshot = context
+        .select<WorkoutController, (RunState, int, double, String)>(
+          (w) => (w.state, w.elapsed, w.distanceM, w.title),
+        );
+    final (state, elapsed, distanceM, title) = snapshot;
+    if (state == RunState.idle) return const SizedBox.shrink();
+
+    final wc = context.read<WorkoutController>();
+    final cs = Theme.of(context).colorScheme;
+    final paused = state == RunState.paused;
+    final countdown = state == RunState.countdown;
+
+    return Material(
+      color: cs.surfaceContainerHigh,
+      child: InkWell(
+        onTap: () => openWorkoutScreen(context),
+        child: SafeArea(
+          top: false,
+          bottom: false,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(12, 6, 6, 6),
+            child: Row(
+              children: [
+                Icon(
+                  paused
+                      ? Icons.pause_circle_filled_rounded
+                      : Icons.directions_run_rounded,
+                  color: cs.primary,
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontWeight: FontWeight.w800),
+                      ),
+                      ValueListenableBuilder<int>(
+                        valueListenable: NativeCore.instance.slowPulse,
+                        builder: (context, _, _) {
+                          final speed = wc.speed;
+                          final hr = wc.hr;
+                          return Text(
+                            countdown
+                                ? tx(
+                                    'Start za ${wc.countdown} s',
+                                    'Starting in ${wc.countdown} s',
+                                  )
+                                : '${fmtDuration(elapsed)} · '
+                                      '${(distanceM / 1000).toStringAsFixed(2)} km · '
+                                      '${speed.toStringAsFixed(1)} km/h'
+                                      '${hr == null ? '' : ' · $hr bpm'}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: cs.onSurfaceVariant,
+                              fontFeatures: const [
+                                FontFeature.tabularFigures(),
+                              ],
+                            ),
+                          );
+                        },
+                      ),
+                    ],
+                  ),
+                ),
+                IconButton(
+                  tooltip: paused
+                      ? tx('Wznów', 'Resume')
+                      : tx('Pauza', 'Pause'),
+                  onPressed: countdown
+                      ? null
+                      : () async {
+                          final ok = await wc.togglePause();
+                          if (!ok && context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  tx(
+                                    'Nie udało się wykonać polecenia. Spróbuj ponownie.',
+                                    'The command could not be completed. Please try again.',
+                                  ),
+                                ),
+                              ),
+                            );
+                          }
+                        },
+                  icon: Icon(
+                    paused ? Icons.play_arrow_rounded : Icons.pause_rounded,
+                  ),
+                ),
+                IconButton(
+                  tooltip: tx('Wróć do treningu', 'Back to workout'),
+                  onPressed: () => openWorkoutScreen(context),
+                  icon: const Icon(Icons.keyboard_arrow_up_rounded),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 class WorkoutScreen extends StatefulWidget {
@@ -89,6 +235,13 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     _uiRevision.dispose();
     super.dispose();
+  }
+
+  void _minimize(BuildContext context) {
+    final wc = context.read<WorkoutController>();
+    if (!wc.active) return;
+    wc.setWorkoutScreenVisible(false);
+    Navigator.of(context).pop();
   }
 
   Future<void> _confirmStop(BuildContext context) async {
@@ -149,26 +302,49 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
       final countdown = context.select<WorkoutController, int>(
         (w) => w.countdown,
       );
-      return Scaffold(
-        body: Center(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(wc.title, style: Theme.of(context).textTheme.titleLarge),
-              const SizedBox(height: 16),
-              Text(
-                '$countdown',
-                style: TextStyle(
-                  fontSize: 160,
-                  fontWeight: FontWeight.w900,
-                  color: cs.primary,
+      return PopScope(
+        canPop: false,
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop) _minimize(context);
+        },
+        child: Scaffold(
+          body: SafeArea(
+            child: Stack(
+              children: [
+                Align(
+                  alignment: Alignment.topLeft,
+                  child: IconButton(
+                    tooltip: tx('Minimalizuj trening', 'Minimize workout'),
+                    onPressed: () => _minimize(context),
+                    icon: const Icon(Icons.keyboard_arrow_down_rounded),
+                  ),
                 ),
-              ),
-              TextButton(
-                onPressed: wc.finish,
-                child: Text(tx('Anuluj', 'Cancel')),
-              ),
-            ],
+                Center(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        wc.title,
+                        style: Theme.of(context).textTheme.titleLarge,
+                      ),
+                      const SizedBox(height: 16),
+                      Text(
+                        '$countdown',
+                        style: TextStyle(
+                          fontSize: 160,
+                          fontWeight: FontWeight.w900,
+                          color: cs.primary,
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: wc.finish,
+                        child: Text(tx('Anuluj', 'Cancel')),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
       );
@@ -180,7 +356,7 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) _confirmStop(context);
+        if (!didPop) _minimize(context);
       },
       child: Scaffold(
         appBar: null,
@@ -223,6 +399,14 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
                 return ListView(
                   padding: EdgeInsets.fromLTRB(16, isLandscape ? 8 : 0, 16, 12),
                   children: [
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: IconButton(
+                        tooltip: tx('Minimalizuj trening', 'Minimize workout'),
+                        onPressed: () => _minimize(context),
+                        icon: const Icon(Icons.keyboard_arrow_down_rounded),
+                      ),
+                    ),
                     _WorkoutHeader(compact: isLandscape),
                     SizedBox(height: isLandscape ? 6 : 12),
                     if (wide)
@@ -337,9 +521,8 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
                 'Nie udało się wykonać polecenia. Spróbuj ponownie.',
                 'The command could not be completed. Please try again.',
               );
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text(message)));
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(message)));
       }
     },
   );

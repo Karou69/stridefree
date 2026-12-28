@@ -12,6 +12,7 @@ import 'screens/history.dart';
 import 'screens/home.dart';
 import 'screens/programs.dart';
 import 'screens/settings.dart';
+import 'screens/workout.dart';
 import 'device_manager.dart';
 import 'state.dart';
 
@@ -196,37 +197,48 @@ class _RootNavState extends State<RootNav> {
   @override
   Widget build(BuildContext context) => ValueListenableBuilder<int>(
     valueListenable: index,
-    builder: (context, selected, _) => Scaffold(
-      body: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 900),
-          child: IndexedStack(index: selected, children: pages),
+    builder: (context, selected, _) {
+      final workoutMinimized = context.select<WorkoutController, bool>(
+        (w) => w.workoutMinimized,
+      );
+      return Scaffold(
+        body: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 900),
+            child: IndexedStack(index: selected, children: pages),
+          ),
         ),
-      ),
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: selected,
-        onDestinationSelected: (value) {
-          if (value != index.value) index.value = value;
-        },
-        destinations: [
-          NavigationDestination(
-            icon: const Icon(Icons.directions_run),
-            label: tx('Bieg', 'Run'),
-          ),
-          NavigationDestination(
-            icon: const Icon(Icons.view_timeline),
-            label: tx('Programy', 'Programs'),
-          ),
-          NavigationDestination(
-            icon: const Icon(Icons.insights),
-            label: tx('Historia', 'History'),
-          ),
-          NavigationDestination(
-            icon: const Icon(Icons.person),
-            label: tx('Profil', 'Profile'),
-          ),
-        ],
-      ),
-    ),
+        bottomNavigationBar: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (workoutMinimized) const WorkoutMiniBar(),
+            NavigationBar(
+              selectedIndex: selected,
+              onDestinationSelected: (value) {
+                if (value != index.value) index.value = value;
+              },
+              destinations: [
+                NavigationDestination(
+                  icon: const Icon(Icons.directions_run),
+                  label: tx('Bieg', 'Run'),
+                ),
+                NavigationDestination(
+                  icon: const Icon(Icons.view_timeline),
+                  label: tx('Programy', 'Programs'),
+                ),
+                NavigationDestination(
+                  icon: const Icon(Icons.insights),
+                  label: tx('Historia', 'History'),
+                ),
+                NavigationDestination(
+                  icon: const Icon(Icons.person),
+                  label: tx('Profil', 'Profile'),
+                ),
+              ],
+            ),
+          ],
+        ),
+      );
+    },
   );
 }

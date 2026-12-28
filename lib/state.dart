@@ -893,6 +893,29 @@ class WorkoutController extends ChangeNotifier {
 
   WorkoutSession? lastFinished;
 
+  /// Whether the full-screen workout route is currently on top. The session
+  /// itself lives in this controller, so hiding that route only minimizes
+  /// the UI and never pauses or resets the workout.
+  bool workoutScreenVisible = false;
+
+  /// Set when a workout finishes while minimized, so Home can offer the
+  /// summary instead of silently dropping the user back into the app.
+  bool workoutSummaryPending = false;
+
+  bool get workoutMinimized => active && !workoutScreenVisible;
+
+  void setWorkoutScreenVisible(bool visible) {
+    if (workoutScreenVisible == visible) return;
+    workoutScreenVisible = visible;
+    notifyListeners();
+  }
+
+  void clearWorkoutSummaryPending() {
+    if (!workoutSummaryPending) return;
+    workoutSummaryPending = false;
+    notifyListeners();
+  }
+
   final NativeCore _core = NativeCore.instance;
   SharedTelemetry get telemetry => _core.telemetry;
 
@@ -1035,6 +1058,9 @@ class WorkoutController extends ChangeNotifier {
       _segmentEnds = const [];
     }
     _reset();
+    workoutScreenVisible = false;
+    workoutSummaryPending = false;
+    lastFinished = null;
     WakelockPlus.enable().catchError((_) {});
     state = RunState.countdown;
     countdown = 3;
@@ -2068,6 +2094,7 @@ class WorkoutController extends ChangeNotifier {
 
   WorkoutSession? finish() {
     if (state == RunState.idle) return null;
+    final finishedWhileMinimized = workoutMinimized;
     _runSeq++;
     _stopRetryTimer?.cancel();
     _stopRetryTimer = null;
@@ -2161,6 +2188,8 @@ class WorkoutController extends ChangeNotifier {
     }
     _clearAutosave();
     lastFinished = snap;
+    workoutSummaryPending = finishedWhileMinimized && snap != null;
+    workoutScreenVisible = false;
     race.reset();
     _notify();
     return snap;

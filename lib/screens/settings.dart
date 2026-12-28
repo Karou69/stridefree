@@ -21,6 +21,9 @@ class SettingsScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     context.select<SettingsStore, int>((store) => store.revision);
+    final workoutActive = context.select<WorkoutController, bool>(
+      (w) => w.active,
+    );
     final s = context.read<SettingsStore>();
     final cs = Theme.of(context).colorScheme;
     return Scaffold(
@@ -41,8 +44,18 @@ class SettingsScreen extends StatelessWidget {
                 const ButtonSegment(value: 'en', label: Text('English')),
               ],
               selected: {s.language},
-              onSelectionChanged: (v) => s.setLanguage(v.first),
+              onSelectionChanged: workoutActive
+                  ? null
+                  : (v) => s.setLanguage(v.first),
             ),
+            if (workoutActive)
+              Text(
+                tx(
+                  'Język można zmienić po zakończeniu treningu.',
+                  'Language can be changed after the workout.',
+                ),
+                style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
+              ),
           ]),
           _Section(tx('Profil', 'Profile'), [
             _Row(
@@ -479,21 +492,29 @@ class SettingsScreen extends StatelessWidget {
           _Section(tx('Moje dane', 'My data'), [
             ListTile(
               contentPadding: EdgeInsets.zero,
+              enabled: !workoutActive,
               leading: const Icon(Icons.swap_horiz),
               title: Text(
                 tx('Import / kopia zapasowa danych', 'Import / back up data'),
               ),
               subtitle: Text(
-                tx(
-                  'Strava, Apple Health, TCX, GPX, CSV · kopia / przywracanie',
-                  'Strava, Apple Health, TCX, GPX, CSV · back up / restore',
-                ),
+                workoutActive
+                    ? tx(
+                        'Niedostępne podczas treningu',
+                        'Unavailable during a workout',
+                      )
+                    : tx(
+                        'Strava, Apple Health, TCX, GPX, CSV · kopia / przywracanie',
+                        'Strava, Apple Health, TCX, GPX, CSV · back up / restore',
+                      ),
               ),
               trailing: const Icon(Icons.chevron_right),
-              onTap: () => Navigator.push(
-                context,
-                MaterialPageRoute(builder: (_) => const ImportScreen()),
-              ),
+              onTap: workoutActive
+                  ? null
+                  : () => Navigator.push(
+                      context,
+                      MaterialPageRoute(builder: (_) => const ImportScreen()),
+                    ),
             ),
           ]),
           _Section(tx('Bieżnie FitShow', 'FitShow treadmills'), [
@@ -739,6 +760,9 @@ class _GitHubSyncSectionState extends State<_GitHubSyncSection> {
   @override
   Widget build(BuildContext context) {
     context.select<SettingsStore, int>((store) => store.revision);
+    final workoutActive = context.select<WorkoutController, bool>(
+      (w) => w.active,
+    );
     final s = context.read<SettingsStore>();
     final cs = Theme.of(context).colorScheme;
     return _Section(tx('Chmura GitHub (kopia .gz)', 'GitHub Cloud (.gz sync)'), [
@@ -778,14 +802,18 @@ class _GitHubSyncSectionState extends State<_GitHubSyncSection> {
                       )
                     : const Icon(Icons.cloud_sync),
                 label: Text(tx('Synchronizuj', 'Sync now')),
-                onPressed: busy ? null : () => _sync(push: true),
+                onPressed: busy || workoutActive
+                    ? null
+                    : () => _sync(push: true),
               ),
             ),
             const SizedBox(width: 8),
             OutlinedButton.icon(
               icon: const Icon(Icons.cloud_download),
               label: Text(tx('Pobierz', 'Pull')),
-              onPressed: busy ? null : () => _sync(push: false),
+              onPressed: busy || workoutActive
+                  ? null
+                  : () => _sync(push: false),
             ),
           ],
         ),
