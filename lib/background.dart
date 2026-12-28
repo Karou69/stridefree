@@ -17,6 +17,7 @@ const List<ForegroundServiceTypes> _kConnectedDeviceService = [
 
 abstract final class WorkoutNotificationAction {
   static const int open = 1;
+  static const int togglePause = 2;
 }
 
 abstract final class WorkoutNotificationFlags {
@@ -52,6 +53,18 @@ class WorkoutNotificationSnapshot {
     required this.flags,
     this.isDemo = false,
   });
+
+  @pragma('vm:prefer-inline')
+  bool get _canToggle =>
+      (flags &
+              (WorkoutNotificationFlags.countdown |
+                  WorkoutNotificationFlags.safetyStop |
+                  WorkoutNotificationFlags.disconnected)) ==
+          0 &&
+      (flags &
+              (WorkoutNotificationFlags.running |
+                  WorkoutNotificationFlags.paused)) !=
+          0;
 
   String get text {
     final b = StringBuffer();
@@ -95,6 +108,13 @@ class WorkoutNotificationSnapshot {
   }
 
   List<NotificationButton> get buttons => [
+    if (_canToggle)
+      NotificationButton(
+        id: 'toggle',
+        text: (flags & WorkoutNotificationFlags.paused) != 0
+            ? tx('Wznów', 'Resume')
+            : tx('Pauza', 'Pause'),
+      ),
     NotificationButton(id: 'open', text: tx('Otwórz', 'Open')),
   ];
 }
@@ -156,9 +176,11 @@ class _WorkoutNotificationTaskHandler extends TaskHandler {
 
   @override
   void onNotificationButtonPressed(String id) {
-    if (id == 'open') {
-      FlutterForegroundTask.sendDataToMain(WorkoutNotificationAction.open);
-    }
+    FlutterForegroundTask.sendDataToMain(
+      id == 'toggle'
+          ? WorkoutNotificationAction.togglePause
+          : WorkoutNotificationAction.open,
+    );
   }
 
   @override

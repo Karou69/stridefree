@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:stride_free/background.dart';
 import 'package:stride_free/device_manager.dart';
 import 'package:stride_free/main.dart';
+import 'package:stride_free/models.dart';
 import 'package:stride_free/screens/home.dart';
 import 'package:stride_free/screens/settings.dart';
 import 'package:stride_free/screens/workout.dart';
@@ -218,6 +219,24 @@ void main() {
     expect(gate.accept(_snapshot(elapsed: 61)), isTrue);
   });
 
+  test('BLE duplicate packet subset check avoids merge work', () {
+    const merged = TreadmillData(
+      speedKmh: 8.5,
+      totalDistanceM: 1234,
+      heartRate: 141,
+      hardwarePaused: false,
+    );
+    expect(
+      const TreadmillData(speedKmh: 8.5, heartRate: 141).isSubsetOf(merged),
+      isTrue,
+    );
+    expect(const TreadmillData(speedKmh: 8.6).isSubsetOf(merged), isFalse);
+    expect(
+      const TreadmillData(hardwarePaused: true).isSubsetOf(merged),
+      isFalse,
+    );
+  });
+
   test('notification gate throttles to 5 second buckets', () {
     final gate = WorkoutNotificationGate();
     expect(gate.accept(_snapshot(elapsed: 60)), isTrue);
@@ -316,10 +335,11 @@ void main() {
     expect(running.text, contains('1.23 km'));
     expect(running.text, contains('8.5 km/h'));
     expect(running.text, contains('141 bpm'));
-    expect(running.buttons.map((b) => b.id), ['open']);
+    expect(running.buttons.map((b) => b.id), ['toggle', 'open']);
+    expect(running.buttons.first.text, 'Pauza');
 
     final paused = _snapshot(flags: WorkoutNotificationFlags.paused);
-    expect(paused.buttons.map((b) => b.id), ['open']);
+    expect(paused.buttons.first.text, 'Wznów');
 
     final safety = _snapshot(
       flags:
@@ -375,6 +395,7 @@ void main() {
     await started;
     expect(find.byType(WorkoutScreen), findsNothing);
     expect(find.byType(WorkoutMiniBar), findsOneWidget);
+    expect(find.byTooltip('Pauza'), findsOneWidget);
     expect(h.workout.active, isTrue);
 
     h.workout.finish();
