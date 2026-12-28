@@ -19,6 +19,7 @@ import 'l10n.dart';
 import 'models.dart';
 import 'native_core.dart';
 import 'ranking.dart';
+import 'ui_scale.dart';
 
 late SharedPreferences prefs;
 
@@ -85,6 +86,19 @@ class SettingsStore extends ChangeNotifier {
 
   bool useTfLiteCoach = prefs.getBool('tfliteCoach') ?? false;
   bool allowOverMaxSpeed = prefs.getBool('allowOverMaxSpeed') ?? false;
+
+  /// 0 = Auto (tablet większy, telefon 100%), inaczej ręczne 80–200%.
+  /// Celowo poza backupem/sync: DPI jest właściwością urządzenia.
+  int uiScalePercent = UiScale.normalizePercent(
+    prefs.getInt('uiScalePct') ?? 0,
+  );
+
+  void setUiScalePercent(int percent) {
+    final next = UiScale.normalizePercent(percent);
+    if (next == uiScalePercent) return;
+    prefs.setInt('uiScalePct', uiScalePercent = next);
+    notifyListeners();
+  }
 
   void setAllowOverMaxSpeed(bool v) {
     allowOverMaxSpeed = v;
@@ -793,6 +807,7 @@ Future<GitHubSyncResult> runCloudSync(
 enum RunState { idle, countdown, running, paused }
 
 const _kActiveWorkout = 'activeWorkout';
+final bool _isAndroid = defaultTargetPlatform == TargetPlatform.android;
 
 class WorkoutController extends ChangeNotifier {
   final BleDeviceManager dev;
@@ -805,8 +820,16 @@ class WorkoutController extends ChangeNotifier {
 
   WorkoutController(this.dev, this.settings, this.history, {this.programs}) {
     _lifecycle = AppLifecycleListener(
-      onHide: _autosave,
-      onPause: _autosave,
+      onShow: () => _publishNotification(force: true),
+      onResume: () => _publishNotification(force: true),
+      onHide: () {
+        _autosave();
+        _publishNotification(force: true);
+      },
+      onPause: () {
+        _autosave();
+        _publishNotification(force: true);
+      },
       onDetach: _autosave,
     );
   }
@@ -1024,6 +1047,32 @@ class WorkoutController extends ChangeNotifier {
     }
   }
 
+  @pragma('vm:prefer-inline')
+  void _publishNotification({bool force = false}) {
+    if (!_isAndroid || !active || _disposed) return;
+    final flags =
+        (state == RunState.countdown
+            ? WorkoutNotificationFlags.countdown
+            : state == RunState.running
+            ? WorkoutNotificationFlags.running
+            : WorkoutNotificationFlags.paused) |
+        (pausedBySafetyKey ? WorkoutNotificationFlags.safetyStop : 0) |
+        (pausedByDisconnect ? WorkoutNotificationFlags.disconnected : 0) |
+        (pausedByHardware ? WorkoutNotificationFlags.hardwarePaused : 0);
+    WorkoutBackground.publish(
+      WorkoutNotificationSnapshot(
+        title: title,
+        elapsedSec: elapsed,
+        distanceM: distanceM.round(),
+        speedTenths: (speed * 10).round(),
+        hr: hr ?? 0,
+        kcal: kcal.round(),
+        flags: flags,
+      ),
+      force: force,
+    );
+  }
+
   Future<bool> begin({WorkoutProgram? program, Goal goal = Goal.none}) =>
       startFromApp(program: program, goal: goal);
 
@@ -1064,6 +1113,7 @@ class WorkoutController extends ChangeNotifier {
     WakelockPlus.enable().catchError((_) {});
     state = RunState.countdown;
     countdown = 3;
+    _publishNotification(force: true);
     _notify();
     _timer = Timer.periodic(const Duration(seconds: 1), (_) async {
       if (seq != _runSeq || state != RunState.countdown || _disposed) return;
@@ -1160,7 +1210,7 @@ class WorkoutController extends ChangeNotifier {
     _commandedSpeed = speed.clamp(minS, effectiveMax);
     _lastSentSpeed = -1;
 
-    WorkoutBackground.start(title, tx('Trening rozpoczęty', 'Workout started'));
+    _publishNotification(force: true);
     if (program != null) {
       _applySegment(0);
     } else if (goal.type == GoalType.hrZone) {
@@ -1303,10 +1353,7 @@ class WorkoutController extends ChangeNotifier {
     _lastDeviceSteps = null;
     _autosave();
     HapticFeedback.heavyImpact();
-    WorkoutBackground.update(
-      title,
-      '${safety ? tx('Klucz bezpieczeństwa', 'Safety stop') : tx('Zatrzymano na bieżni', 'Paused on treadmill')} · ${fmtDuration(elapsed)}',
-    );
+    _publishNotification(force: true);
     notifyListeners();
   }
 
@@ -1336,6 +1383,7 @@ class WorkoutController extends ChangeNotifier {
     _lastSentSpeed = -1;
     _lastSentIncline = double.nan;
     _startProgressTimer(_runSeq);
+    _publishNotification(force: true);
     _notify();
   }
 
@@ -1369,6 +1417,7 @@ class WorkoutController extends ChangeNotifier {
       pausedBySafetyKey = false;
       _autosave();
       HapticFeedback.heavyImpact();
+      _publishNotification(force: true);
       notifyListeners();
       return;
     }
@@ -1493,13 +1542,7 @@ class WorkoutController extends ChangeNotifier {
     if (elapsed - _lastSavedAt >= 5) {
       _lastSavedAt = elapsed;
       _autosave();
-      final rankTag = race.active
-          ? ' · #${race.userPlace}/${race.totalRunners}'
-          : '';
-      WorkoutBackground.update(
-        title,
-        '${fmtDuration(elapsed)} · ${(distanceM / 1000).toStringAsFixed(2)} km · ${kcal.round()} kcal$rankTag',
-      );
+      _publishNotification();
     }
 
     if (_segmentEnds.isNotEmpty) {
@@ -1993,10 +2036,7 @@ class WorkoutController extends ChangeNotifier {
     _lastDeviceDist = null;
     _lastDeviceSteps = null;
     _autosave();
-    WorkoutBackground.update(
-      title,
-      '${tx('Wstrzymano', 'Paused')} · ${fmtDuration(elapsed)}',
-    );
+    _publishNotification(force: true);
     _notify();
     return true;
   }
@@ -2049,6 +2089,7 @@ class WorkoutController extends ChangeNotifier {
     _lastSentSpeed = -1;
     _lastSentIncline = double.nan;
     _startProgressUpdates(seq);
+    _publishNotification(force: true);
     _notify();
     return true;
   }

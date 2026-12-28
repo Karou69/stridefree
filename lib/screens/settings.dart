@@ -12,6 +12,7 @@ import '../devices.dart';
 import '../l10n.dart';
 import '../ranking.dart';
 import '../state.dart';
+import '../ui_scale.dart';
 import '../widgets.dart';
 import 'import.dart';
 
@@ -56,6 +57,86 @@ class SettingsScreen extends StatelessWidget {
                 ),
                 style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
               ),
+          ]),
+          _Section(tx('Wyświetlanie', 'Display'), [
+            Builder(
+              builder: (context) {
+                final view = View.of(context);
+                final shortestSide =
+                    view.physicalSize.shortestSide / view.devicePixelRatio;
+                final effective = UiScale.effectivePercent(
+                  s.uiScalePercent,
+                  shortestSide,
+                );
+                final auto = s.uiScalePercent == UiScale.autoPercent;
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            tx(
+                              'Skala interfejsu / DPI',
+                              'Interface scale / DPI',
+                            ),
+                          ),
+                        ),
+                        Text(
+                          auto
+                              ? '${tx('Auto', 'Auto')} · $effective%'
+                              : '$effective%',
+                          style: TextStyle(
+                            fontWeight: FontWeight.w700,
+                            color: cs.primary,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      tx(
+                        'Auto powiększa cały interfejs na tablecie. Ręczna skala działa od razu i jest zapisywana na tym urządzeniu.',
+                        'Auto enlarges the whole interface on tablets. Manual scale applies immediately and is saved on this device.',
+                      ),
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: cs.onSurfaceVariant,
+                      ),
+                    ),
+                    Slider(
+                      min: UiScale.minPercent.toDouble(),
+                      max: UiScale.maxPercent.toDouble(),
+                      divisions:
+                          (UiScale.maxPercent - UiScale.minPercent) ~/
+                          UiScale.stepPercent,
+                      value: effective
+                          .clamp(UiScale.minPercent, UiScale.maxPercent)
+                          .toDouble(),
+                      label: '$effective%',
+                      onChanged: (v) => s.setUiScalePercent(v.round()),
+                    ),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.end,
+                      children: [
+                        ChoiceChip(
+                          label: Text(tx('Auto', 'Auto')),
+                          selected: auto,
+                          onSelected: (_) =>
+                              s.setUiScalePercent(UiScale.autoPercent),
+                        ),
+                        const SizedBox(width: 8),
+                        TextButton(
+                          onPressed: () => s.setUiScalePercent(100),
+                          child: Text(tx('Reset 100%', 'Reset 100%')),
+                        ),
+                      ],
+                    ),
+                  ],
+                );
+              },
+            ),
           ]),
           _Section(tx('Profil', 'Profile'), [
             _Row(

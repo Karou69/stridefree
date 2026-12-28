@@ -58,8 +58,9 @@ void main() {
 
     final context = tester.element(find.byType(HomeScreen));
     final started = startWorkout(context);
-    await tester.pump(const Duration(seconds: 1));
     await tester.pump();
+    await tester.pump(const Duration(milliseconds: 16));
+    await tester.pump(const Duration(milliseconds: 400));
     expect(find.byType(WorkoutScreen), findsOneWidget);
     expect(h.workout.active, isTrue);
 
@@ -87,8 +88,9 @@ void main() {
     // creating a parallel workout.
     final elapsedBefore = h.workout.elapsed;
     await tester.tap(find.text('Wróć do treningu'));
-    await tester.pump(const Duration(seconds: 1));
     await tester.pump();
+    await tester.pump(const Duration(milliseconds: 16));
+    await tester.pump(const Duration(milliseconds: 400));
     expect(find.byType(WorkoutScreen), findsOneWidget);
     expect(h.workout.elapsed, greaterThanOrEqualTo(elapsedBefore));
 
@@ -110,8 +112,9 @@ void main() {
     await tester.pump();
     final context = tester.element(find.byType(HomeScreen));
     final started = startWorkout(context);
-    await tester.pump(const Duration(seconds: 1));
     await tester.pump();
+    await tester.pump(const Duration(milliseconds: 16));
+    await tester.pump(const Duration(milliseconds: 400));
     await tester.tap(find.byTooltip('Minimalizuj trening'));
     await tester.pumpAndSettle();
     await started;
@@ -136,8 +139,9 @@ void main() {
     expect(find.text('Zobacz podsumowanie treningu'), findsOneWidget);
 
     await tester.tap(find.text('Zobacz podsumowanie treningu'));
-    await tester.pump(const Duration(seconds: 1));
     await tester.pump();
+    await tester.pump(const Duration(milliseconds: 16));
+    await tester.pump(const Duration(milliseconds: 400));
     expect(h.workout.workoutSummaryPending, isFalse);
     expect(find.text('Zobacz podsumowanie treningu'), findsNothing);
 

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui';
 
 import 'package:material_ui/material_ui.dart';
@@ -6,6 +7,7 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app_logger.dart';
+import 'background.dart';
 import 'l10n.dart';
 import 'models.dart';
 import 'screens/history.dart';
@@ -15,6 +17,7 @@ import 'screens/settings.dart';
 import 'screens/workout.dart';
 import 'device_manager.dart';
 import 'state.dart';
+import 'ui_scale.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -56,6 +59,14 @@ Future<void> main() async {
     history,
     programs: programs,
   );
+  WorkoutBackground.bindActions((action) {
+    if (action == WorkoutNotificationAction.togglePause) {
+      unawaited(workout.togglePause());
+    } else if (action == WorkoutNotificationAction.open) {
+      final context = strideFreeNavigatorKey.currentContext;
+      if (context != null) unawaited(openWorkoutScreen(context));
+    }
+  });
 
   runApp(
     MultiProvider(
@@ -70,6 +81,9 @@ Future<void> main() async {
     ),
   );
 }
+
+final GlobalKey<NavigatorState> strideFreeNavigatorKey =
+    GlobalKey<NavigatorState>();
 
 class StrideFreeApp extends StatelessWidget {
   const StrideFreeApp({super.key});
@@ -128,9 +142,16 @@ class StrideFreeApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final lang = context.select<SettingsStore, String>((s) => s.language);
+    final (lang, uiScalePercent) = context.select<SettingsStore, (String, int)>(
+      (s) => (s.language, s.uiScalePercent),
+    );
     return MaterialApp(
       key: ValueKey(lang),
+      navigatorKey: strideFreeNavigatorKey,
+      builder: (context, child) => UiScaleScope(
+        percent: uiScalePercent,
+        child: child ?? const SizedBox.shrink(),
+      ),
       title: 'StrideFree',
       locale: Locale(appLang.name),
       debugShowCheckedModeBanner: false,

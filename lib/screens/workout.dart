@@ -25,15 +25,61 @@ Future<void> openWorkoutScreen(BuildContext context) async {
   if (!wc.active || wc.workoutScreenVisible) return;
   wc.setWorkoutScreenVisible(true);
   try {
-    await Navigator.of(context).push(
-      MaterialPageRoute(
-        fullscreenDialog: true,
-        builder: (_) => const WorkoutScreen(),
-      ),
-    );
+    await Navigator.of(context).push(WorkoutSlideRoute());
   } finally {
     wc.setWorkoutScreenVisible(false);
   }
+}
+
+/// Pełny ekran treningu wjeżdża z dołu, a przy minimalizacji zsuwa się w dół.
+/// Jedna transformacja warstwy + RepaintBoundary: zero przebudowy sesji/UI
+/// w klatkach animacji.
+class WorkoutSlideRoute extends PageRoute<void> {
+  WorkoutSlideRoute();
+
+  static final Animatable<Offset> _slide = Tween<Offset>(
+    begin: const Offset(0, 1),
+    end: Offset.zero,
+  ).chain(CurveTween(curve: Curves.easeOutCubic));
+
+  @override
+  Color? get barrierColor => null;
+
+  @override
+  String? get barrierLabel => null;
+
+  @override
+  bool get opaque => false;
+
+  @override
+  bool get fullscreenDialog => true;
+
+  @override
+  bool get maintainState => true;
+
+  @override
+  Duration get transitionDuration => const Duration(milliseconds: 320);
+
+  @override
+  Duration get reverseTransitionDuration => const Duration(milliseconds: 300);
+
+  @override
+  Widget buildPage(
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+  ) => const RepaintBoundary(child: WorkoutScreen());
+
+  @override
+  Widget buildTransitions(
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+    Widget child,
+  ) => SlideTransition(
+    position: animation.drive(_slide),
+    child: RepaintBoundary(child: child),
+  );
 }
 
 Future<void> openPendingWorkoutSummary(BuildContext context) async {
@@ -91,8 +137,48 @@ Future<void> startWorkout(
 
 /// Compact workout bar shown above the root navigation while the full
 /// workout screen is minimized.
-class WorkoutMiniBar extends StatelessWidget {
+class WorkoutMiniBar extends StatefulWidget {
   const WorkoutMiniBar({super.key});
+
+  @override
+  State<WorkoutMiniBar> createState() => _WorkoutMiniBarState();
+}
+
+class _WorkoutMiniBarState extends State<WorkoutMiniBar>
+    with SingleTickerProviderStateMixin {
+  static final Animatable<Offset> _slide = Tween<Offset>(
+    begin: const Offset(0, 1),
+    end: Offset.zero,
+  ).chain(CurveTween(curve: Curves.easeOutCubic));
+
+  late final AnimationController _controller;
+  late final Animation<Offset> _position;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 260),
+    );
+    _position = _controller.drive(_slide);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _controller.value = 1;
+    } else if (_controller.status == AnimationStatus.dismissed) {
+      _controller.forward();
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -108,96 +194,107 @@ class WorkoutMiniBar extends StatelessWidget {
     final paused = state == RunState.paused;
     final countdown = state == RunState.countdown;
 
-    return Material(
-      color: cs.surfaceContainerHigh,
-      child: InkWell(
-        onTap: () => openWorkoutScreen(context),
-        child: SafeArea(
-          top: false,
-          bottom: false,
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(12, 6, 6, 6),
-            child: Row(
-              children: [
-                Icon(
-                  paused
-                      ? Icons.pause_circle_filled_rounded
-                      : Icons.directions_run_rounded,
-                  color: cs.primary,
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
+    return ClipRect(
+      child: SlideTransition(
+        position: _position,
+        child: RepaintBoundary(
+          child: Material(
+            color: cs.surfaceContainerHigh,
+            child: InkWell(
+              onTap: () => openWorkoutScreen(context),
+              child: SafeArea(
+                top: false,
+                bottom: false,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 6, 6, 6),
+                  child: Row(
                     children: [
-                      Text(
-                        title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontWeight: FontWeight.w800),
+                      Icon(
+                        paused
+                            ? Icons.pause_circle_filled_rounded
+                            : Icons.directions_run_rounded,
+                        color: cs.primary,
                       ),
-                      ValueListenableBuilder<int>(
-                        valueListenable: NativeCore.instance.slowPulse,
-                        builder: (context, _, _) {
-                          final speed = wc.speed;
-                          final hr = wc.hr;
-                          return Text(
-                            countdown
-                                ? tx(
-                                    'Start za ${wc.countdown} s',
-                                    'Starting in ${wc.countdown} s',
-                                  )
-                                : '${fmtDuration(elapsed)} · '
-                                      '${(distanceM / 1000).toStringAsFixed(2)} km · '
-                                      '${speed.toStringAsFixed(1)} km/h'
-                                      '${hr == null ? '' : ' · $hr bpm'}',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: cs.onSurfaceVariant,
-                              fontFeatures: const [
-                                FontFeature.tabularFigures(),
-                              ],
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w800,
+                              ),
                             ),
-                          );
-                        },
+                            ValueListenableBuilder<int>(
+                              valueListenable: NativeCore.instance.slowPulse,
+                              builder: (context, _, _) {
+                                final speed = wc.speed;
+                                final hr = wc.hr;
+                                return Text(
+                                  countdown
+                                      ? tx(
+                                          'Start za ${wc.countdown} s',
+                                          'Starting in ${wc.countdown} s',
+                                        )
+                                      : '${fmtDuration(elapsed)} · '
+                                            '${(distanceM / 1000).toStringAsFixed(2)} km · '
+                                            '${speed.toStringAsFixed(1)} km/h'
+                                            '${hr == null ? '' : ' · $hr bpm'}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: cs.onSurfaceVariant,
+                                    fontFeatures: const [
+                                      FontFeature.tabularFigures(),
+                                    ],
+                                  ),
+                                );
+                              },
+                            ),
+                          ],
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: paused
+                            ? tx('Wznów', 'Resume')
+                            : tx('Pauza', 'Pause'),
+                        onPressed: countdown
+                            ? null
+                            : () async {
+                                final ok = await wc.togglePause();
+                                if (!ok && context.mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                      content: Text(
+                                        tx(
+                                          'Nie udało się wykonać polecenia. Spróbuj ponownie.',
+                                          'The command could not be completed. Please try again.',
+                                        ),
+                                      ),
+                                    ),
+                                  );
+                                }
+                              },
+                        icon: Icon(
+                          paused
+                              ? Icons.play_arrow_rounded
+                              : Icons.pause_rounded,
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: tx('Wróć do treningu', 'Back to workout'),
+                        onPressed: () => openWorkoutScreen(context),
+                        icon: const Icon(Icons.keyboard_arrow_up_rounded),
                       ),
                     ],
                   ),
                 ),
-                IconButton(
-                  tooltip: paused
-                      ? tx('Wznów', 'Resume')
-                      : tx('Pauza', 'Pause'),
-                  onPressed: countdown
-                      ? null
-                      : () async {
-                          final ok = await wc.togglePause();
-                          if (!ok && context.mounted) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(
-                                content: Text(
-                                  tx(
-                                    'Nie udało się wykonać polecenia. Spróbuj ponownie.',
-                                    'The command could not be completed. Please try again.',
-                                  ),
-                                ),
-                              ),
-                            );
-                          }
-                        },
-                  icon: Icon(
-                    paused ? Icons.play_arrow_rounded : Icons.pause_rounded,
-                  ),
-                ),
-                IconButton(
-                  tooltip: tx('Wróć do treningu', 'Back to workout'),
-                  onPressed: () => openWorkoutScreen(context),
-                  icon: const Icon(Icons.keyboard_arrow_up_rounded),
-                ),
-              ],
+              ),
             ),
           ),
         ),
@@ -521,8 +618,9 @@ class _WorkoutScreenState extends State<WorkoutScreen> {
                 'Nie udało się wykonać polecenia. Spróbuj ponownie.',
                 'The command could not be completed. Please try again.',
               );
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(message)));
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(message)));
       }
     },
   );

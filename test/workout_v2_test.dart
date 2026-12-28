@@ -1,0 +1,235 @@
+import 'package:material_ui/material_ui.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:stride_free/background.dart';
+import 'package:stride_free/device_manager.dart';
+import 'package:stride_free/main.dart';
+import 'package:stride_free/screens/home.dart';
+import 'package:stride_free/screens/settings.dart';
+import 'package:stride_free/screens/workout.dart';
+import 'package:stride_free/state.dart';
+import 'package:stride_free/ui_scale.dart';
+
+class _Harness {
+  late final SettingsStore settings;
+  late final HistoryStore history;
+  late final ProgramStore programs;
+  late final BleDeviceManager devices;
+  late final WorkoutController workout;
+
+  Future<void> init({Map<String, Object> values = const {'lang': 'pl'}}) async {
+    SharedPreferences.setMockInitialValues(values);
+    prefs = await SharedPreferences.getInstance();
+    settings = SettingsStore()..applyLanguage();
+    history = HistoryStore();
+    programs = ProgramStore();
+    devices = BleDeviceManager();
+    workout = WorkoutController(devices, settings, history, programs: programs);
+  }
+
+  Widget app(Widget home) => MultiProvider(
+    providers: [
+      ChangeNotifierProvider.value(value: settings),
+      ChangeNotifierProvider.value(value: history),
+      ChangeNotifierProvider.value(value: programs),
+      ChangeNotifierProvider.value(value: devices),
+      ChangeNotifierProvider.value(value: workout),
+    ],
+    child: home,
+  );
+
+  Future<void> dispose() async {
+    workout.dispose();
+    await devices.disconnect();
+  }
+}
+
+WorkoutNotificationSnapshot _snapshot({
+  int elapsed = 61,
+  int flags = WorkoutNotificationFlags.running,
+}) => WorkoutNotificationSnapshot(
+  title: 'Swobodny bieg',
+  elapsedSec: elapsed,
+  distanceM: 1234,
+  speedTenths: 85,
+  hr: 141,
+  kcal: 77,
+  flags: flags,
+);
+
+void main() {
+  test('UI scale auto is phone-safe, tablet-large and manual wins', () {
+    expect(UiScale.effective(0, 412), 1);
+    expect(UiScale.effective(0, 600), 1);
+    expect(UiScale.effective(0, 800), closeTo(1.333, 0.001));
+    expect(UiScale.effective(0, 1200), 1.6);
+    expect(UiScale.effective(200, 412), 2);
+    expect(UiScale.normalizePercent(83), 85);
+    expect(UiScale.normalizePercent(999), 200);
+
+    const mq = MediaQueryData(
+      size: Size(800, 1280),
+      devicePixelRatio: 2,
+      padding: EdgeInsets.only(top: 24),
+      viewInsets: EdgeInsets.only(bottom: 300),
+    );
+    final scaled = UiScale.apply(mq, 200);
+    expect(scaled.size, const Size(400, 640));
+    expect(scaled.devicePixelRatio, 4);
+    expect(scaled.padding.top, 12);
+    expect(scaled.viewInsets.bottom, 150);
+  });
+
+  test('UI scale persists and Auto resets manual choice', () async {
+    final h = _Harness();
+    await h.init();
+    addTearDown(h.dispose);
+
+    h.settings.setUiScalePercent(175);
+    expect(prefs.getInt('uiScalePct'), 175);
+    expect(SettingsStore().uiScalePercent, 175);
+
+    h.settings.setUiScalePercent(UiScale.autoPercent);
+    expect(prefs.getInt('uiScalePct'), 0);
+    expect(SettingsStore().uiScalePercent, 0);
+  });
+
+  test('notification gate throttles to 5 second buckets', () {
+    final gate = WorkoutNotificationGate();
+    expect(gate.accept(_snapshot(elapsed: 60)), isTrue);
+    expect(gate.accept(_snapshot(elapsed: 61)), isFalse);
+    expect(gate.accept(_snapshot(elapsed: 64)), isFalse);
+    expect(gate.accept(_snapshot(elapsed: 65)), isTrue);
+    expect(
+      gate.accept(
+        _snapshot(elapsed: 66, flags: WorkoutNotificationFlags.paused),
+      ),
+      isTrue,
+    );
+    expect(
+      gate.accept(
+        _snapshot(elapsed: 67, flags: WorkoutNotificationFlags.paused),
+        force: true,
+      ),
+      isTrue,
+    );
+  });
+
+  test('notification text and buttons expose metrics and safe actions', () {
+    final running = _snapshot();
+    expect(running.text, contains('01:01'));
+    expect(running.text, contains('1.23 km'));
+    expect(running.text, contains('8.5 km/h'));
+    expect(running.text, contains('141 bpm'));
+    expect(running.buttons.map((b) => b.id), ['toggle', 'open']);
+    expect(running.buttons.first.text, 'Pauza');
+
+    final paused = _snapshot(flags: WorkoutNotificationFlags.paused);
+    expect(paused.buttons.first.text, 'Wznów');
+
+    final safety = _snapshot(
+      flags:
+          WorkoutNotificationFlags.paused | WorkoutNotificationFlags.safetyStop,
+    );
+    expect(safety.text, contains('Klucz bezpieczeństwa'));
+    expect(safety.buttons.map((b) => b.id), ['open']);
+  });
+
+  testWidgets('workout slides up, minimizes down and mini bar slides in', (
+    tester,
+  ) async {
+    final h = _Harness();
+    await h.init();
+    addTearDown(h.dispose);
+    await h.devices.connectDemo();
+
+    await tester.pumpWidget(h.app(const MaterialApp(home: RootNav())));
+    await tester.pump();
+    final started = startWorkout(tester.element(find.byType(HomeScreen)));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 16));
+    expect(find.byType(WorkoutScreen, skipOffstage: false), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 100));
+
+    var slide = tester.widget<SlideTransition>(
+      find
+          .ancestor(
+            of: find.byType(WorkoutScreen),
+            matching: find.byType(SlideTransition),
+          )
+          .first,
+    );
+    expect(slide.position.value.dy, greaterThan(0));
+    expect(slide.position.value.dy, lessThan(1));
+
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Minimalizuj trening'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.byType(WorkoutScreen), findsOneWidget);
+    slide = tester.widget<SlideTransition>(
+      find
+          .ancestor(
+            of: find.byType(WorkoutScreen),
+            matching: find.byType(SlideTransition),
+          )
+          .first,
+    );
+    expect(slide.position.value.dy, greaterThan(0));
+
+    await tester.pumpAndSettle();
+    await started;
+    expect(find.byType(WorkoutScreen), findsNothing);
+    expect(find.byType(WorkoutMiniBar), findsOneWidget);
+    expect(h.workout.active, isTrue);
+
+    h.workout.finish();
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+  });
+
+  testWidgets('tablet Auto and manual 200% scale whole app without overflow', (
+    tester,
+  ) async {
+    final h = _Harness();
+    await h.init();
+    addTearDown(h.dispose);
+    tester.view.physicalSize = const Size(1600, 2560);
+    tester.view.devicePixelRatio = 2;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(h.app(const StrideFreeApp()));
+    await tester.pump();
+    var mq = MediaQuery.of(tester.element(find.byType(RootNav)));
+    expect(mq.size.width, closeTo(600, 1));
+    expect(mq.devicePixelRatio, closeTo(2.667, 0.01));
+    expect(tester.takeException(), isNull);
+
+    h.settings.setUiScalePercent(200);
+    await tester.pump();
+    mq = MediaQuery.of(tester.element(find.byType(RootNav)));
+    expect(mq.size, const Size(400, 640));
+    expect(mq.devicePixelRatio, 4);
+    expect(tester.takeException(), isNull);
+
+    await tester.tap(find.text('Profil'));
+    await tester.pumpAndSettle();
+    expect(find.byType(SettingsScreen), findsOneWidget);
+    expect(find.text('Skala interfejsu / DPI'), findsOneWidget);
+    expect(find.text('200%'), findsWidgets);
+    final settingsScrollable = find
+        .descendant(
+          of: find.byType(SettingsScreen),
+          matching: find.byType(Scrollable),
+        )
+        .first;
+    await tester.drag(settingsScrollable, const Offset(0, -3000));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+  });
+}
