@@ -259,33 +259,6 @@ class _WorkoutMiniBarState extends State<WorkoutMiniBar>
                         ),
                       ),
                       IconButton(
-                        tooltip: paused
-                            ? tx('Wznów', 'Resume')
-                            : tx('Pauza', 'Pause'),
-                        onPressed: countdown
-                            ? null
-                            : () async {
-                                final ok = await wc.togglePause();
-                                if (!ok && context.mounted) {
-                                  ScaffoldMessenger.of(context).showSnackBar(
-                                    SnackBar(
-                                      content: Text(
-                                        tx(
-                                          'Nie udało się wykonać polecenia. Spróbuj ponownie.',
-                                          'The command could not be completed. Please try again.',
-                                        ),
-                                      ),
-                                    ),
-                                  );
-                                }
-                              },
-                        icon: Icon(
-                          paused
-                              ? Icons.play_arrow_rounded
-                              : Icons.pause_rounded,
-                        ),
-                      ),
-                      IconButton(
                         tooltip: tx('Wróć do treningu', 'Back to workout'),
                         onPressed: () => openWorkoutScreen(context),
                         icon: const Icon(Icons.keyboard_arrow_up_rounded),

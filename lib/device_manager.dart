@@ -64,13 +64,12 @@ class BleDeviceManager extends ChangeNotifier {
   StreamSubscription<int?>? _hrBatterySub;
   StreamSubscription<bool>? _hrConnSub;
 
-  // Batching pakietów BLE: najświeższa próbka w oknie 100 ms, natychmiastowy
+  // Batching pakietów BLE: najświeższa próbka w oknie 40 ms, natychmiastowy
   // flush dla zmian stanu sprzętowego (safetyStop / hardwarePaused).
   TreadmillData? _pendingData;
+  bool _pendingChanged = false;
   Timer? _dataBatchTimer;
-  static final Stopwatch _clock = Stopwatch()..start();
-  int _lastHrNotifyMs = -1000000;
-  static const Duration _dataBatchWindow = Duration(milliseconds: 100);
+  static const Duration _dataBatchWindow = Duration(milliseconds: 40);
 
   bool _disposed = false;
   bool _training = false;
@@ -100,11 +99,12 @@ class BleDeviceManager extends ChangeNotifier {
   void _flushData() {
     _dataBatchTimer = null;
     final d = _pendingData;
+    final changed = _pendingChanged;
     _pendingData = null;
+    _pendingChanged = false;
     if (d == null || _disposed) return;
-    // Rutynowa telemetria idzie wyłącznie streamem do WorkoutController;
-    // Provider notify tutaj przebudowywał selektory UI bez potrzeby.
     if (!_dataCtrl.isClosed) _dataCtrl.add(d);
+    if (changed) _notify();
   }
 
   void configure({
@@ -173,9 +173,10 @@ class BleDeviceManager extends ChangeNotifier {
 
       _dataSub = t.data.listen((d) {
         if (_disposed) return;
-        if (d.sameValuesAs(last)) return;
+        final changed = !d.sameValuesAs(last);
         last = d;
         _pendingData = d;
+        _pendingChanged |= changed;
         final urgent = d.safetyStop != null || d.hardwarePaused != null;
         if (urgent) {
           _dataBatchTimer?.cancel();
@@ -190,11 +191,8 @@ class BleDeviceManager extends ChangeNotifier {
         if (_disposed) return;
         if (!_connCtrl.isClosed) _connCtrl.add(isConnected);
         if (!isConnected && treadmill == t) {
-          final shouldReconnect =
-              keepAlive && _training && _reconnectDevice != null;
-          unawaited(
-            _handleTreadmillDisconnected(t, shouldReconnect: shouldReconnect),
-          );
+          final shouldReconnect = keepAlive && _training && _reconnectDevice != null;
+          unawaited(_handleTreadmillDisconnected(t, shouldReconnect: shouldReconnect));
         }
       });
 
@@ -228,11 +226,7 @@ class BleDeviceManager extends ChangeNotifier {
   }
 
   void _scheduleReconnect() {
-    if (_disposed ||
-        reconnecting ||
-        !keepAlive ||
-        !_training ||
-        _reconnectDevice == null) {
+    if (_disposed || reconnecting || !keepAlive || !_training || _reconnectDevice == null) {
       return;
     }
     reconnecting = true;
@@ -302,6 +296,7 @@ class BleDeviceManager extends ChangeNotifier {
     _dataBatchTimer?.cancel();
     _dataBatchTimer = null;
     _pendingData = null;
+    _pendingChanged = false;
     await _dataSub?.cancel();
     await _connSub?.cancel();
     _dataSub = null;
@@ -352,12 +347,7 @@ class BleDeviceManager extends ChangeNotifier {
         final next = _hrProcessor.process(sample);
         if (next != strapHr) {
           strapHr = next;
-          // Wartość aktualna od razu dla ticka; rebuild UI max 1 Hz.
-          final now = _clock.elapsedMilliseconds;
-          if (now - _lastHrNotifyMs >= 1000) {
-            _lastHrNotifyMs = now;
-            _notify();
-          }
+          _notify();
         }
       });
       _hrBatterySub = m.battery.listen((b) {
@@ -425,3 +415,5 @@ class BleDeviceManager extends ChangeNotifier {
     super.dispose();
   }
 }
+
+

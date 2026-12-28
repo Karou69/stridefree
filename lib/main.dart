@@ -60,9 +60,7 @@ Future<void> main() async {
     programs: programs,
   );
   WorkoutBackground.bindActions((action) {
-    if (action == WorkoutNotificationAction.togglePause) {
-      unawaited(workout.togglePause());
-    } else if (action == WorkoutNotificationAction.open) {
+    if (action == WorkoutNotificationAction.open) {
       final context = strideFreeNavigatorKey.currentContext;
       if (context != null) unawaited(openWorkoutScreen(context));
     }

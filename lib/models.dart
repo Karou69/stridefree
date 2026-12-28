@@ -64,19 +64,6 @@ class TreadmillData {
     safetyStop: safetyStop ?? this.safetyStop,
   );
 
-  /// Czy wszystkie obecne pola są już identyczne w [other]? Pozwala odrzucić
-  /// duplikat pakietu BLE bez alokowania połączonego obiektu.
-  bool isSubsetOf(TreadmillData other) =>
-      (speedKmh == null || speedKmh == other.speedKmh) &&
-      (inclinePct == null || inclinePct == other.inclinePct) &&
-      (totalDistanceM == null || totalDistanceM == other.totalDistanceM) &&
-      (kcal == null || kcal == other.kcal) &&
-      (heartRate == null || heartRate == other.heartRate) &&
-      (elapsedS == null || elapsedS == other.elapsedS) &&
-      (steps == null || steps == other.steps) &&
-      (hardwarePaused == null || hardwarePaused == other.hardwarePaused) &&
-      (safetyStop == null || safetyStop == other.safetyStop);
-
   bool sameValuesAs(TreadmillData other) =>
       speedKmh == other.speedKmh &&
       inclinePct == other.inclinePct &&
