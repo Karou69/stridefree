@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
@@ -204,6 +206,77 @@ void main() {
       isTrue,
     );
   });
+
+  test(
+    'notification queue coalesces force publishes without cancelling start',
+    () async {
+      final started = Completer<void>();
+      final release = Completer<void>();
+      final published = <int>[];
+      var stops = 0;
+      final queue = WorkoutNotificationQueue((snapshot) async {
+        published.add(snapshot.elapsedSec);
+        if (published.length == 1) {
+          started.complete();
+          await release.future;
+        }
+        return true;
+      }, () async => stops++);
+
+      queue.publish(_snapshot(elapsed: 0), force: true);
+      await started.future;
+      queue.publish(_snapshot(elapsed: 1), force: true);
+      queue.publish(_snapshot(elapsed: 2), force: true);
+      queue.publish(_snapshot(elapsed: 3), force: true);
+      release.complete();
+      await queue.idle;
+
+      expect(published, [0, 3]);
+      expect(stops, 0);
+    },
+  );
+
+  test('notification queue orders stop before a later publish', () async {
+    final started = Completer<void>();
+    final release = Completer<void>();
+    final events = <String>[];
+    final queue = WorkoutNotificationQueue((snapshot) async {
+      events.add('publish${snapshot.elapsedSec}');
+      if (snapshot.elapsedSec == 0) {
+        started.complete();
+        await release.future;
+      }
+      return true;
+    }, () async => events.add('stop'));
+
+    queue.publish(_snapshot(elapsed: 0), force: true);
+    await started.future;
+    final stopped = queue.stop();
+    queue.publish(_snapshot(elapsed: 5), force: true);
+    release.complete();
+    await stopped;
+    await queue.idle;
+
+    expect(events, ['publish0', 'stop', 'publish5']);
+  });
+
+  test(
+    'notification queue retries same bucket after publish failure',
+    () async {
+      var attempts = 0;
+      final queue = WorkoutNotificationQueue(
+        (_) async => ++attempts > 1,
+        () async {},
+      );
+
+      queue.publish(_snapshot(elapsed: 60));
+      await queue.idle;
+      queue.publish(_snapshot(elapsed: 61));
+      await queue.idle;
+
+      expect(attempts, 2);
+    },
+  );
 
   test('notification text and buttons expose metrics and safe actions', () {
     final running = _snapshot();

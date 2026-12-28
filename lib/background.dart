@@ -1,9 +1,12 @@
 // Foreground service treningu (connectedDevice): jedno ongoing powiadomienie,
 // aktualizowane najwyżej raz na 5 s i tylko po zmianie skwantowanych danych.
 // Gorąca ścieżka porównuje inty; stringi powstają dopiero przy publikacji.
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 
+import 'app_logger.dart';
 import 'l10n.dart';
 
 final bool _isAndroid = defaultTargetPlatform == TargetPlatform.android;
@@ -142,18 +145,87 @@ class _WorkoutNotificationTaskHandler extends TaskHandler {
   }
 }
 
+typedef WorkoutNotificationPublishHandler =
+    Future<bool> Function(WorkoutNotificationSnapshot snapshot);
+
+/// Serializuje operacje foreground service i łączy oczekujące publikacje w
+/// najnowszy snapshot. Nowsza publikacja nigdy nie anuluje startu ani nie
+/// wywołuje stopService; stop jest kolejną operacją w tej samej kolejce.
+class WorkoutNotificationQueue {
+  WorkoutNotificationQueue(this._publish, this._stop);
+
+  final WorkoutNotificationPublishHandler _publish;
+  final Future<void> Function() _stop;
+  final WorkoutNotificationGate _gate = WorkoutNotificationGate();
+
+  Future<void> _chain = Future<void>.value();
+  WorkoutNotificationSnapshot? _pending;
+  int _pendingGeneration = 0;
+  int _generation = 0;
+  int _barrierGeneration = -1;
+  bool _drainQueued = false;
+
+  Future<void> get idle => _chain;
+
+  void publish(WorkoutNotificationSnapshot snapshot, {bool force = false}) {
+    if (!_gate.accept(snapshot, force: force)) return;
+    _pending = snapshot;
+    _pendingGeneration = _generation;
+    _scheduleDrain();
+  }
+
+  Future<void> stop() {
+    final generation = ++_generation;
+    _barrierGeneration = generation;
+    _pending = null;
+    _gate.reset();
+    _chain = _chain.then((_) async {
+      await _stop();
+      if (_barrierGeneration == generation) {
+        _barrierGeneration = -1;
+        if (_pending != null) _scheduleDrain();
+      }
+    });
+    return _chain;
+  }
+
+  void _scheduleDrain() {
+    if (_drainQueued) return;
+    _drainQueued = true;
+    _chain = _chain.then((_) => _drain());
+  }
+
+  Future<void> _drain() async {
+    try {
+      while (_pending != null && _pendingGeneration != _barrierGeneration) {
+        final snapshot = _pending!;
+        final generation = _pendingGeneration;
+        _pending = null;
+        if (generation != _generation) continue;
+        final ok = await _publish(snapshot);
+        if (!ok) _gate.reset();
+      }
+    } finally {
+      _drainQueued = false;
+    }
+  }
+}
+
 class WorkoutBackground {
   static bool _initialized = false;
   static bool _running = false;
   static bool _portReady = false;
-  static int _opSeq = 0;
-  static final WorkoutNotificationGate _gate = WorkoutNotificationGate();
   static WorkoutNotificationActionHandler? _actionHandler;
+  static final WorkoutNotificationQueue _queue = WorkoutNotificationQueue(
+    _publishNow,
+    _stopNow,
+  );
 
   /// Czy Android przyznał POST_NOTIFICATIONS. Bez zgody service nadal działa
   /// dla BLE, ale system może ukryć powiadomienie.
   static bool notificationPermissionGranted = false;
-  static bool _permissionKnown = false;
+  static bool _permissionRequested = false;
+  static NotificationPermission? _loggedPermission;
 
   static void bindActions(WorkoutNotificationActionHandler handler) {
     _actionHandler = handler;
@@ -190,7 +262,10 @@ class WorkoutBackground {
       foregroundTaskOptions: ForegroundTaskOptions(
         eventAction: ForegroundTaskEventAction.nothing(),
         allowWakeLock: true,
-        stopWithTask: true,
+        // Plugin 11.x przy true zatrzymuje service, gdy ostatnia Activity
+        // przejdzie w paused, czyli dokładnie po wyjściu z aplikacji.
+        // Powiadomienie treningu ma wtedy zostać, więc jawnie false.
+        stopWithTask: false,
       ),
     );
     _initialized = true;
@@ -200,32 +275,22 @@ class WorkoutBackground {
     WorkoutNotificationSnapshot snapshot, {
     bool force = false,
   }) async {
-    if (!_isAndroid || !_gate.accept(snapshot, force: force)) return;
-    final seq = ++_opSeq;
+    if (!_isAndroid) return;
+    _queue.publish(snapshot, force: force);
+  }
+
+  static Future<bool> _publishNow(WorkoutNotificationSnapshot snapshot) async {
     try {
       _init();
-      if (!_permissionKnown || !notificationPermissionGranted) {
-        var permission =
-            await FlutterForegroundTask.checkNotificationPermission();
-        if (seq != _opSeq) return;
-        if (permission != NotificationPermission.granted) {
-          permission =
-              await FlutterForegroundTask.requestNotificationPermission();
-          if (seq != _opSeq) return;
-        }
-        notificationPermissionGranted =
-            permission == NotificationPermission.granted;
-        _permissionKnown = true;
-      }
+      await _ensureNotificationPermission();
 
       final title = snapshot.title;
       final text = snapshot.text;
       final buttons = snapshot.buttons;
-      final alreadyRunning =
+      var alreadyRunning =
           _running || await FlutterForegroundTask.isRunningService;
-      if (seq != _opSeq) return;
 
-      final result = alreadyRunning
+      var result = alreadyRunning
           ? await FlutterForegroundTask.updateService(
               notificationTitle: title,
               notificationText: text,
@@ -240,37 +305,95 @@ class WorkoutBackground {
               notificationButtons: buttons,
               callback: workoutNotificationCallback,
             );
-      if (seq != _opSeq) {
-        await _stopServiceSafe();
-        return;
+
+      // Service mógł zostać zatrzymany przez system między sprawdzeniem a
+      // update albo wystartować inną ścieżką między sprawdzeniem a start.
+      // Jedna próba przeciwną operacją zamiast gubienia publikacji.
+      if (result is ServiceRequestFailure) {
+        final runningNow = await FlutterForegroundTask.isRunningService;
+        if (runningNow != alreadyRunning) {
+          alreadyRunning = runningNow;
+          result = alreadyRunning
+              ? await FlutterForegroundTask.updateService(
+                  notificationTitle: title,
+                  notificationText: text,
+                  notificationButtons: buttons,
+                  callback: workoutNotificationCallback,
+                )
+              : await FlutterForegroundTask.startService(
+                  serviceId: 1001,
+                  serviceTypes: _kConnectedDeviceService,
+                  notificationTitle: title,
+                  notificationText: text,
+                  notificationButtons: buttons,
+                  callback: workoutNotificationCallback,
+                );
+        }
       }
+
+      final wasRunning = _running;
       _running = result is ServiceRequestSuccess;
-      if (!_running) {
-        debugPrint('Foreground service error: $result');
-        _gate.reset();
+      if (_running) {
+        if (!wasRunning || !alreadyRunning) {
+          AppLogger.log(
+            'NOTIF',
+            'foreground service started permission=$notificationPermissionGranted',
+          );
+        }
+      } else {
+        AppLogger.log(
+          'NOTIF',
+          'foreground service ${alreadyRunning ? 'update' : 'start'} failed: $result',
+        );
       }
+      return _running;
     } catch (e) {
-      debugPrint('Foreground service error: $e');
+      AppLogger.log('NOTIF', 'foreground service publish exception: $e');
       _running = false;
-      _gate.reset();
+      return false;
+    }
+  }
+
+  static Future<void> _ensureNotificationPermission() async {
+    var permission = await FlutterForegroundTask.checkNotificationPermission();
+    if (permission != NotificationPermission.granted && !_permissionRequested) {
+      _permissionRequested = true;
+      permission = await FlutterForegroundTask.requestNotificationPermission();
+    }
+    notificationPermissionGranted =
+        permission == NotificationPermission.granted;
+    if (_loggedPermission != permission) {
+      AppLogger.log(
+        'NOTIF',
+        'POST_NOTIFICATIONS permission=$permission granted=$notificationPermissionGranted',
+      );
+      _loggedPermission = permission;
     }
   }
 
   static Future<void> stop() async {
     if (!_isAndroid) return;
-    _opSeq++;
-    _running = false;
-    _gate.reset();
-    _permissionKnown = false;
-    if (!_initialized) return;
-    await _stopServiceSafe();
+    await _queue.stop();
   }
 
-  static Future<void> _stopServiceSafe() async {
+  static Future<void> _stopNow() async {
+    _permissionRequested = false;
+    _loggedPermission = null;
+    if (!_initialized) {
+      _running = false;
+      return;
+    }
     try {
-      await FlutterForegroundTask.stopService();
+      final result = await FlutterForegroundTask.stopService();
+      if (result is ServiceRequestFailure) {
+        AppLogger.log('NOTIF', 'foreground service stop failed: $result');
+      } else {
+        AppLogger.log('NOTIF', 'foreground service stopped');
+      }
     } catch (e) {
-      debugPrint('Foreground stop error: $e');
+      AppLogger.log('NOTIF', 'foreground service stop exception: $e');
+    } finally {
+      _running = false;
     }
   }
 }
