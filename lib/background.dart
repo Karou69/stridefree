@@ -4,6 +4,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 
 import 'app_logger.dart';
@@ -39,6 +40,7 @@ class WorkoutNotificationSnapshot {
   final int hr;
   final int kcal;
   final int flags;
+  final bool isDemo;
 
   const WorkoutNotificationSnapshot({
     required this.title,
@@ -48,6 +50,7 @@ class WorkoutNotificationSnapshot {
     required this.hr,
     required this.kcal,
     required this.flags,
+    this.isDemo = false,
   });
 
   String get text {
@@ -96,6 +99,24 @@ class WorkoutNotificationSnapshot {
   ];
 }
 
+enum WorkoutNotificationRoute { foregroundService, plainNotification }
+
+/// Demo nie ma prawdziwego urządzenia BLE, więc nie może uczciwie używać
+/// FGS connectedDevice. Dla prawdziwej bieżni FGS jest podstawą, a zwykłe
+/// powiadomienie jest tylko fallbackiem po nieudanym starcie/aktualizacji.
+abstract final class WorkoutNotificationRouting {
+  static WorkoutNotificationRoute initial({required bool isDemo}) => isDemo
+      ? WorkoutNotificationRoute.plainNotification
+      : WorkoutNotificationRoute.foregroundService;
+
+  static WorkoutNotificationRoute afterForegroundResult({
+    required bool isDemo,
+    required bool foregroundOk,
+  }) => isDemo || !foregroundOk
+      ? WorkoutNotificationRoute.plainNotification
+      : WorkoutNotificationRoute.foregroundService;
+}
+
 /// Bramka 5 s: caller może wołać co sekundę, publikacja przejdzie tylko przy
 /// zmianie bucketu czasu, stanu, tytułu albo wymuszeniu (pauza/wznowienie/tło).
 class WorkoutNotificationGate {
@@ -107,6 +128,7 @@ class WorkoutNotificationGate {
         last != null &&
         last.title == next.title &&
         last.flags == next.flags &&
+        last.isDemo == next.isDemo &&
         last.elapsedSec ~/ 5 == next.elapsedSec ~/ 5) {
       return false;
     }
@@ -226,6 +248,11 @@ class WorkoutBackground {
   static bool notificationPermissionGranted = false;
   static bool _permissionRequested = false;
   static NotificationPermission? _loggedPermission;
+  static bool _plainActive = false;
+  static String? _loggedRoute;
+  static const MethodChannel _plainChannel = MethodChannel(
+    'stridefree/workout_notification',
+  );
 
   static void bindActions(WorkoutNotificationActionHandler handler) {
     _actionHandler = handler;
@@ -281,9 +308,22 @@ class WorkoutBackground {
 
   static Future<bool> _publishNow(WorkoutNotificationSnapshot snapshot) async {
     try {
-      _init();
       await _ensureNotificationPermission();
+      final mode = snapshot.isDemo ? 'demo' : 'real';
 
+      if (WorkoutNotificationRouting.initial(isDemo: snapshot.isDemo) ==
+          WorkoutNotificationRoute.plainNotification) {
+        // Demo celowo omija FGS connectedDevice: bez przyznanego runtime
+        // BLUETOOTH_* Android 14+ odrzuca startForeground SecurityException.
+        await _stopForegroundServiceIfRunning();
+        final ok = await _showPlainNotification(snapshot);
+        _logRoute(
+          'mode=$mode route=plain ok=$ok permission=$notificationPermissionGranted',
+        );
+        return ok;
+      }
+
+      _init();
       final title = snapshot.title;
       final text = snapshot.text;
       final buttons = snapshot.buttons;
@@ -334,23 +374,96 @@ class WorkoutBackground {
       final wasRunning = _running;
       _running = result is ServiceRequestSuccess;
       if (_running) {
+        await _cancelPlainNotification();
         if (!wasRunning || !alreadyRunning) {
           AppLogger.log(
             'NOTIF',
-            'foreground service started permission=$notificationPermissionGranted',
+            'mode=$mode route=foreground started permission=$notificationPermissionGranted',
           );
         }
-      } else {
-        AppLogger.log(
-          'NOTIF',
-          'foreground service ${alreadyRunning ? 'update' : 'start'} failed: $result',
-        );
+        _loggedRoute = 'mode=$mode route=foreground ok=true';
+        return true;
       }
-      return _running;
+
+      AppLogger.log(
+        'NOTIF',
+        'mode=$mode route=foreground ${alreadyRunning ? 'update' : 'start'} failed: $result; trying plain fallback',
+      );
+      final fallbackOk = await _showPlainNotification(snapshot);
+      _logRoute(
+        'mode=$mode route=plain-fallback ok=$fallbackOk permission=$notificationPermissionGranted',
+      );
+      return fallbackOk;
     } catch (e) {
-      AppLogger.log('NOTIF', 'foreground service publish exception: $e');
+      AppLogger.log(
+        'NOTIF',
+        'mode=${snapshot.isDemo ? 'demo' : 'real'} publish exception: $e; trying plain fallback',
+      );
       _running = false;
-      return false;
+      try {
+        final fallbackOk = await _showPlainNotification(snapshot);
+        _logRoute(
+          'mode=${snapshot.isDemo ? 'demo' : 'real'} route=plain-fallback ok=$fallbackOk permission=$notificationPermissionGranted',
+        );
+        return fallbackOk;
+      } catch (fallbackError) {
+        AppLogger.log('NOTIF', 'plain fallback exception: $fallbackError');
+        return false;
+      }
+    }
+  }
+
+  static void _logRoute(String message) {
+    if (_loggedRoute == message) return;
+    _loggedRoute = message;
+    AppLogger.log('NOTIF', message);
+  }
+
+  static Future<bool> _showPlainNotification(
+    WorkoutNotificationSnapshot snapshot,
+  ) async {
+    final result = await _plainChannel.invokeMethod<bool>('show', {
+      'title': snapshot.title,
+      'text': snapshot.text,
+      'openLabel': tx('Otwórz', 'Open'),
+      'channelName': tx('Aktywny trening', 'Active workout'),
+      'channelDescription': tx(
+        'Wyświetlane podczas treningu.',
+        'Shown during a workout.',
+      ),
+    });
+    _plainActive = result ?? false;
+    return _plainActive;
+  }
+
+  static Future<void> _cancelPlainNotification({bool force = false}) async {
+    if (!_plainActive && !force) return;
+    try {
+      await _plainChannel.invokeMethod<void>('cancel');
+    } catch (e) {
+      AppLogger.log('NOTIF', 'plain notification cancel exception: $e');
+    } finally {
+      _plainActive = false;
+    }
+  }
+
+  static Future<void> _stopForegroundServiceIfRunning() async {
+    if (!_initialized) {
+      _running = false;
+      return;
+    }
+    final running = _running || await FlutterForegroundTask.isRunningService;
+    if (!running) {
+      _running = false;
+      return;
+    }
+    final result = await FlutterForegroundTask.stopService();
+    _running = false;
+    if (result is ServiceRequestFailure) {
+      AppLogger.log(
+        'NOTIF',
+        'foreground service stop before demo failed: $result',
+      );
     }
   }
 
@@ -379,6 +492,8 @@ class WorkoutBackground {
   static Future<void> _stopNow() async {
     _permissionRequested = false;
     _loggedPermission = null;
+    _loggedRoute = null;
+    await _cancelPlainNotification(force: true);
     if (!_initialized) {
       _running = false;
       return;

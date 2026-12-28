@@ -50,6 +50,7 @@ class _Harness {
 WorkoutNotificationSnapshot _snapshot({
   int elapsed = 61,
   int flags = WorkoutNotificationFlags.running,
+  bool isDemo = false,
 }) => WorkoutNotificationSnapshot(
   title: 'Swobodny bieg',
   elapsedSec: elapsed,
@@ -58,6 +59,7 @@ WorkoutNotificationSnapshot _snapshot({
   hr: 141,
   kcal: 77,
   flags: flags,
+  isDemo: isDemo,
 );
 
 void main() {
@@ -184,6 +186,36 @@ void main() {
     expect(rect.width, closeTo(133.33, 0.01));
     expect(rect.height, closeTo(66.67, 0.01));
     expect(tester.takeException(), isNull);
+  });
+
+  test('notification routing sends demo to plain and real to foreground', () {
+    expect(
+      WorkoutNotificationRouting.initial(isDemo: true),
+      WorkoutNotificationRoute.plainNotification,
+    );
+    expect(
+      WorkoutNotificationRouting.initial(isDemo: false),
+      WorkoutNotificationRoute.foregroundService,
+    );
+    expect(
+      WorkoutNotificationRouting.afterForegroundResult(
+        isDemo: false,
+        foregroundOk: true,
+      ),
+      WorkoutNotificationRoute.foregroundService,
+    );
+    expect(
+      WorkoutNotificationRouting.afterForegroundResult(
+        isDemo: false,
+        foregroundOk: false,
+      ),
+      WorkoutNotificationRoute.plainNotification,
+    );
+
+    final gate = WorkoutNotificationGate();
+    expect(gate.accept(_snapshot(elapsed: 60, isDemo: true)), isTrue);
+    // Zmiana trybu w tym samym bucketcie czasu nie może zostać zgubiona.
+    expect(gate.accept(_snapshot(elapsed: 61)), isTrue);
   });
 
   test('notification gate throttles to 5 second buckets', () {

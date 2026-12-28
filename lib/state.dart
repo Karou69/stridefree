@@ -1070,6 +1070,7 @@ class WorkoutController extends ChangeNotifier {
         hr: hr ?? 0,
         kcal: kcal.round(),
         flags: flags,
+        isDemo: dev.treadmill?.isDemo ?? false,
       ),
       force: force,
     );
