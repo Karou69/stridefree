@@ -66,11 +66,15 @@ class BleDeviceManager extends ChangeNotifier {
 
   // Batching pakietów BLE: najświeższa próbka w oknie 100 ms, natychmiastowy
   // flush dla zmian stanu sprzętowego (safetyStop / hardwarePaused).
+  // Identyczne pakiety cooperują jako „oddech” linku co 2 s, żeby licznik
+  // braku danych w treningu nie zgłaszał fałszywej pauzy sprzętowej.
   TreadmillData? _pendingData;
   Timer? _dataBatchTimer;
   static final Stopwatch _clock = Stopwatch()..start();
   int _lastHrNotifyMs = -1000000;
+  int _lastDataForwardMs = -1000000;
   static const Duration _dataBatchWindow = Duration(milliseconds: 100);
+  static const int _dataHeartbeatMs = 1500;
 
   bool _disposed = false;
   bool _training = false;
@@ -102,6 +106,7 @@ class BleDeviceManager extends ChangeNotifier {
     final d = _pendingData;
     _pendingData = null;
     if (d == null || _disposed) return;
+    _lastDataForwardMs = _clock.elapsedMilliseconds;
     // Rutynowa telemetria idzie wyłącznie streamem do WorkoutController;
     // Provider notify tutaj przebudowywał selektory UI bez potrzeby.
     if (!_dataCtrl.isClosed) _dataCtrl.add(d);
@@ -173,11 +178,14 @@ class BleDeviceManager extends ChangeNotifier {
 
       _dataSub = t.data.listen((d) {
         if (_disposed) return;
-        if (d.sameValuesAs(last)) return;
+        final statusChanged = d.safetyStop != last.safetyStop ||
+            d.hardwarePaused != last.hardwarePaused;
+        final heartbeatDue =
+            _clock.elapsedMilliseconds - _lastDataForwardMs >= _dataHeartbeatMs;
+        if (d.sameValuesAs(last) && !heartbeatDue) return;
         last = d;
         _pendingData = d;
-        final urgent = d.safetyStop != null || d.hardwarePaused != null;
-        if (urgent) {
+        if (statusChanged) {
           _dataBatchTimer?.cancel();
           _dataBatchTimer = null;
           _flushData();

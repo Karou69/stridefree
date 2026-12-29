@@ -7,6 +7,7 @@ import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 
 import 'app_logger.dart';
 import 'fitshow.dart';
+import 'ftms_translator.dart';
 import 'l10n.dart';
 import 'models.dart';
 
@@ -56,13 +57,21 @@ String _hexBytes(List<int> bytes) {
   return out.toString();
 }
 
+/// Tłumaczy ramki 2ACD / 2ADA na pewne wznowienie z bieżni.
+///
+/// Logi HS-950WP pokazują dwa zdradliwe wzorce:
+///  * po pauzie z panelu taśma hamuje ~1 km/h/s przez ~5 s, zanim przyjdzie
+///    0x02 0x02 — ten spadek nie może zostać uznany za wznowienie;
+///  * 0x04 bywa wysyłane z prędkością 0.0 km/h (również podczas stopu z apki).
 class HardwareResumeDetector {
   double? _previousSpeedKmh;
   int _risingSamples = 0;
+  bool _decelerating = false;
 
   void reset({double? baselineSpeedKmh}) {
     _previousSpeedKmh = baselineSpeedKmh;
     _risingSamples = 0;
+    _decelerating = false;
   }
 
   bool add(TreadmillData data) {
@@ -70,24 +79,34 @@ class HardwareResumeDetector {
       reset(baselineSpeedKmh: data.speedKmh);
       return false;
     }
-    if (data.hardwarePaused == false) {
+
+    final currentSpeed = data.speedKmh;
+    if (data.hardwarePaused == false && currentSpeed == null) {
       reset();
       return true;
     }
-
-    final currentSpeed = data.speedKmh;
     if (currentSpeed == null) return false;
 
     final previousSpeed = _previousSpeedKmh;
     if (currentSpeed < 0.3) {
       _risingSamples = 0;
+      _decelerating = false;
     } else if (previousSpeed == null || currentSpeed < previousSpeed - 0.05) {
+      // Hamowanie po pauzie / wyjęciu klucza — nigdy wznowienie.
       _risingSamples = 0;
+      _decelerating = true;
     } else if (currentSpeed > previousSpeed + 0.05) {
       _risingSamples++;
+      if (previousSpeed < 0.8) _decelerating = false;
     }
     _previousSpeedKmh = currentSpeed;
-    return currentSpeed >= 0.8 && _risingSamples >= 2;
+
+    if (data.hardwarePaused == false &&
+        currentSpeed >= 0.8 &&
+        !_decelerating) {
+      return true;
+    }
+    return !_decelerating && currentSpeed >= 0.8 && _risingSamples >= 2;
   }
 }
 
@@ -346,6 +365,10 @@ class FtmsTreadmill extends Treadmill {
   final Map<int, Completer<int>> _controlResponseWaiters = {};
   final TreadmillAppStatusEchoGuard _appStatusEchoGuard =
       TreadmillAppStatusEchoGuard();
+  final FtmsStateInterpreter _stateInterpreter = FtmsStateInterpreter();
+  final FtmsHeartbeatGate _heartbeatGate = FtmsHeartbeatGate();
+  final FtmsCommandDeduplicator _speedDeduplicator = FtmsCommandDeduplicator();
+  final FtmsStartSupervisor _startSupervisor = FtmsStartSupervisor();
   TreadmillData _merged = const TreadmillData();
   Future<void> _writeLock = Future.value();
   bool _paused = false;
@@ -360,6 +383,7 @@ class FtmsTreadmill extends Treadmill {
   double? _lastAwaitingHardwareSpeed;
   Timer? _stopRetryTimer;
   Timer? _startGuardTimer;
+  Timer? _startRecoveryTimer;
   int _startSeq = 0;
 
   FtmsTreadmill._(this.device);
@@ -401,8 +425,23 @@ class FtmsTreadmill extends Treadmill {
       _subs.add(
         dataC.onValueReceived.listen((v) {
           if (_data.isClosed || _disposed) return;
+          // Pakiet pomocniczy producenta (01 20 00 00 00, bit 13 flag) nie
+          // jest ramką FTMS Treadmill Data i nie powinien generować zdarzeń.
+          if (!FtmsProtocolTranslator.isTreadmillDataPacket(v)) return;
           var parsed = parseTreadmillData(v);
           final spd = parsed.speedKmh;
+
+          if (_stopping && spd != null && spd >= 0.8) {
+            // Taśma została uruchomiona ponownie z panelu po stopie z apki.
+            _stopping = false;
+            _paused = false;
+            _waitingForHardwareStart = false;
+            _lastAwaitingHardwareSpeed = null;
+            _stopRetryTimer?.cancel();
+            _stopRetryTimer = null;
+            _startSupervisor.cancel();
+            _markStarted();
+          }
 
           if (_waitingForHardwareStart) {
             if (!_recoveringStart &&
@@ -425,6 +464,7 @@ class FtmsTreadmill extends Treadmill {
               _lastAwaitingHardwareSpeed = null;
               _stopRetryTimer?.cancel();
               _stopRetryTimer = null;
+              _startSupervisor.confirmRunning();
               _markStarted();
             }
             if (spd != null) _lastAwaitingHardwareSpeed = spd;
@@ -447,7 +487,16 @@ class FtmsTreadmill extends Treadmill {
             _wasPaused = true;
           }
 
-          if (parsed.isSubsetOf(_merged)) return;
+          // Nawet przy identycznych wartościach ramka 2ACD potwierdza, że
+          // połączenie BLE żyje. Bez tego „oddechu” aplikacja po 4 s
+          // zgłaszała fałszywy hardware_pause_detected w trakcie biegu.
+          final hasNewValues = !parsed.isSubsetOf(_merged);
+          if (!_heartbeatGate.shouldEmit(
+            hasNewValues: hasNewValues,
+            nowMs: DateTime.now().millisecondsSinceEpoch,
+          )) {
+            return;
+          }
           final next = _merged.merge(parsed);
           _merged = next;
           _data.add(_merged);
@@ -500,46 +549,67 @@ class FtmsTreadmill extends Treadmill {
 
   void _onMachineStatus(List<int> v) {
     if (_disposed || v.isEmpty || _data.isClosed) return;
-    final op = v[0];
-    final isAppEcho = _appStatusEchoGuard.consume(op);
+    final event = FtmsProtocolTranslator.translateStatus(v);
+    final isAppEcho = _appStatusEchoGuard.consume(event.opcode);
     AppLogger.log(
       'FTMS_STATUS',
-      'rx ${_hexBytes(v)} (echo=$isAppEcho stopping=$_stopping recovering=$_recoveringStart started=$_startedOnce)',
+      'rx ${_hexBytes(v)} (echo=$isAppEcho stopping=$_stopping '
+          'recovering=$_recoveringStart started=$_startedOnce state=${event.state})',
     );
-    final statusData = parseFtmsMachineStatus(op);
-    if (statusData == null) return;
+    final statusData = event.data;
+    if (statusData == const TreadmillData()) return;
 
-    if (op == 0x01 || op == 0x02) {
-      if (_stopping || _recoveringStart || isAppEcho) {
-        _merged = _merged.merge(statusData);
-        return;
-      }
-      if (_startedOnce) {
+    final appEvent = _stateInterpreter.translate(
+      event,
+      appEcho: isAppEcho,
+      appStopInFlight: _stopping,
+      appStartInFlight: _recoveringStart,
+      startedOnce: _startedOnce,
+      reportedSpeedKmh: _merged.speedKmh,
+    );
+    if (appEvent == FtmsAppEvent.none &&
+        event.state == FtmsMachineState.running &&
+        _stopping) {
+      // 0x04 podczas stopu z apki nie może anulować zatrzymania ani
+      // oznaczać wznowienia (w logach pojawiało się przy 0.0 km/h).
+      return;
+    }
+    if (appEvent == FtmsAppEvent.appEcho) {
+      _merged = _merged.merge(statusData);
+      return;
+    }
+
+    switch (appEvent) {
+      case FtmsAppEvent.hardwarePaused:
+        _paused = true;
+        _wasPaused = true;
+        _startSupervisor.cancel();
+        _awaitHardwareStart(_merged.speedKmh);
+      case FtmsAppEvent.hardwareResumed:
+        _paused = false;
+        _wasPaused = false;
+        _stopping = false;
+        _waitingForHardwareStart = false;
+        _lastAwaitingHardwareSpeed = null;
+        _stopRetryTimer?.cancel();
+        _stopRetryTimer = null;
+        _startSupervisor.confirmRunning();
+        _markStarted();
+        _resumeDetector.reset();
+      case FtmsAppEvent.safetyStop:
+        _startGuardTimer?.cancel();
+        _startGuardTimer = null;
+        _startCommandSent = false;
+        _recoveringStart = false;
+        _startSupervisor.cancel();
         _paused = true;
         _wasPaused = true;
         _awaitHardwareStart(_merged.speedKmh);
-      }
-    } else if (op == 0x03) {
-      _startGuardTimer?.cancel();
-      _startGuardTimer = null;
-      _startCommandSent = false;
-      _recoveringStart = false;
-      _paused = true;
-      _wasPaused = true;
-      _awaitHardwareStart(_merged.speedKmh);
-    } else if (op == 0x04) {
-      _paused = false;
-      _wasPaused = false;
-      _stopping = false;
-      _waitingForHardwareStart = false;
-      _lastAwaitingHardwareSpeed = null;
-      _stopRetryTimer?.cancel();
-      _stopRetryTimer = null;
-      _markStarted();
-      _resumeDetector.reset();
+      case FtmsAppEvent.none || FtmsAppEvent.appEcho:
+        break;
     }
     _merged = _merged.merge(statusData);
-    if (!isAppEcho) _data.add(_merged);
+    _data.add(_merged);
   }
 
   void _awaitHardwareStart(double? baselineSpeedKmh) {
@@ -552,7 +622,15 @@ class FtmsTreadmill extends Treadmill {
     if (_disposed || _recoveringStart || _paused || _stopping) return;
     _recoveringStart = true;
     _startCommandSent = false;
+    _speedDeduplicator.reset();
+    _startSupervisor.start(seq);
     _startGuardTimer?.cancel();
+    _startRecoveryTimer?.cancel();
+    _startRecoveryTimer = Timer(const Duration(milliseconds: 2500), () {
+      if (!_disposed && seq == _startSeq) {
+        unawaited(_recoverStartIfNeeded(seq));
+      }
+    });
     if (_cancelStartIfInvalid(seq)) return;
     final controlResult = await _writeAndWaitForResponse([
       0x00,
@@ -587,10 +665,16 @@ class FtmsTreadmill extends Treadmill {
   bool _cancelStartIfInvalid(int seq) {
     if (_disposed || _stopping || seq != _startSeq) {
       _recoveringStart = false;
+      _startSupervisor.cancel();
+      _startRecoveryTimer?.cancel();
+      _startRecoveryTimer = null;
       return true;
     }
     if (_paused) {
       _recoveringStart = false;
+      _startSupervisor.cancel();
+      _startRecoveryTimer?.cancel();
+      _startRecoveryTimer = null;
       _wasPaused = true;
       throw StateError('FTMS treadmill paused during app start');
     }
@@ -602,6 +686,21 @@ class FtmsTreadmill extends Treadmill {
     _startCommandSent = false;
     _startGuardTimer?.cancel();
     _startGuardTimer = null;
+    _startRecoveryTimer?.cancel();
+    _startRecoveryTimer = null;
+    _startSupervisor.confirmRunning();
+  }
+
+  /// Jednorazowa, nieblokująca korekta, gdy 0x07 zostało przyjęte (80 07 01),
+  /// ale taśma nie ruszyła po pauzie z panelu. Nie zmienia stanu aplikacji.
+  Future<void> _recoverStartIfNeeded(int seq) async {
+    if (!_startSupervisor.shouldRecoverStart(seq)) return;
+    if (_disposed || seq != _startSeq || _stopping || _paused) return;
+    if (!_startCommandSent || (_merged.speedKmh ?? 0) >= 0.3) return;
+    final v = (minSpeed.clamp(1.0, maxSpeed) * 100).round();
+    await _write([0x02, v & 0xFF, (v >> 8) & 0xFF]);
+    if (_disposed || seq != _startSeq || _stopping || _paused) return;
+    await _write([0x07]);
   }
 
   void _onControlResponse(List<int> v) {
@@ -669,10 +768,13 @@ class FtmsTreadmill extends Treadmill {
   Future<void> start() async {
     AppLogger.log('FTMS', 'start() called (wasPaused=$_wasPaused)');
     _stopRetryTimer?.cancel();
+    _startRecoveryTimer?.cancel();
+    _startRecoveryTimer = null;
     _stopping = false;
     _paused = false;
     _waitingForHardwareStart = false;
     _lastAwaitingHardwareSpeed = null;
+    _speedDeduplicator.reset();
     _resumeDetector.reset();
     final seq = ++_startSeq;
     final needReset = _wasPaused;
@@ -720,10 +822,14 @@ class FtmsTreadmill extends Treadmill {
   Future<void> pause() {
     AppLogger.log('FTMS', 'pause() called');
     _stopRetryTimer?.cancel();
+    _startRecoveryTimer?.cancel();
+    _startRecoveryTimer = null;
+    _startSupervisor.cancel();
     _startSeq++;
     _stopping = false;
     _paused = true;
     _wasPaused = true;
+    _speedDeduplicator.reset();
     _awaitHardwareStart(_merged.speedKmh);
     _startGuardTimer?.cancel();
     _startGuardTimer = null;
@@ -738,6 +844,10 @@ class FtmsTreadmill extends Treadmill {
   Future<void> stop() async {
     _startSeq++;
     _stopRetryTimer?.cancel();
+    _startRecoveryTimer?.cancel();
+    _startRecoveryTimer = null;
+    _startSupervisor.cancel();
+    _speedDeduplicator.reset();
     _stopping = true;
     _paused = false;
     _wasPaused = true;
@@ -765,8 +875,11 @@ class FtmsTreadmill extends Treadmill {
 
   @override
   Future<void> setSpeed(double kmh) {
-    if (_stopping || _paused || _recoveringStart) return Future.value();
+    if (_stopping || _paused || (_recoveringStart && !_startCommandSent)) {
+      return Future.value();
+    }
     final v = (kmh.clamp(minSpeed, maxSpeed) * 100).round();
+    if (!_speedDeduplicator.shouldWriteSpeed(v)) return Future.value();
     return _write([0x02, v & 0xFF, (v >> 8) & 0xFF]);
   }
 
@@ -785,10 +898,13 @@ class FtmsTreadmill extends Treadmill {
     if (_disposed) return;
     _disposed = true;
     _startSeq++;
+    _startSupervisor.cancel();
     _stopRetryTimer?.cancel();
     _stopRetryTimer = null;
     _startGuardTimer?.cancel();
     _startGuardTimer = null;
+    _startRecoveryTimer?.cancel();
+    _startRecoveryTimer = null;
     for (final s in _subs) {
       await s.cancel();
     }

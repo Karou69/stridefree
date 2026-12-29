@@ -1328,8 +1328,11 @@ class WorkoutController extends ChangeNotifier {
   void _onTreadmillHardwareStatusChanged(TreadmillData d) {
     if (_appActionInFlight && d.safetyStop != true) return;
 
-    final treadmillIsRunning =
-        d.hardwarePaused == false || (d.speedKmh ?? 0) > 0;
+    // HS-950WP wysyła 0x04 również przy 0.0 km/h po zatrzymaniu; samo
+    // hardwarePaused == false nie oznacza jeszcze pracy taśmy.
+    final treadmillIsRunning = (d.hardwarePaused == false &&
+            d.speedKmh == null) ||
+        (d.speedKmh ?? 0) >= 0.8;
     if (state == RunState.paused &&
         pausedBySafetyKey &&
         d.safetyStop != true &&
@@ -1885,9 +1888,10 @@ class WorkoutController extends ChangeNotifier {
       minSpeed: t.minSpeed,
       maxSpeed: t.maxSpeed,
     );
-    // Larger threshold reduces FTMS beep spam on treadmills that beep per speed command.
-    if ((commandSpeed - _lastSentSpeed).abs() >= 0.45 ||
-        (next - goalSpd).abs() < 0.01) {
+    // Wysyłaj 0x02 wyłącznie przy realnej zmianie celu. Warunek
+    // (next - goalSpd).abs() < 0.01 powodował co sekundę identyczny zapis
+    // BLE przez cały trening (~200 niepotrzebnych komend w logu).
+    if ((commandSpeed - _lastSentSpeed).abs() >= 0.01) {
       _lastSentSpeed = commandSpeed;
       unawaited(t.setSpeed(commandSpeed));
     }
