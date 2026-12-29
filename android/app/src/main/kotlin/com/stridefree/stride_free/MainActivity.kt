@@ -66,7 +66,7 @@ class MainActivity : FlutterActivity() {
         current.removeExtra(EXTRA_OPEN_WORKOUT)
         // Zimny start nie ma aktywnej sesji, więc brak handlera po stronie
         // Dart jest nieszkodliwy; w działającej aplikacji otwiera ekran treningu.
-        notificationChannel?.invokeMethod<Boolean>("openWorkout", null) { }
+        notificationChannel?.invokeMethod("openWorkout", null, null)
     }
 
     private fun notificationManager(): NotificationManager =
