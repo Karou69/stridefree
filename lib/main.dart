@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app_logger.dart';
+import 'ble_trace.dart';
 import 'background.dart';
 import 'l10n.dart';
 import 'models.dart';
@@ -21,8 +22,15 @@ import 'ui_scale.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await BleTrace.instance.startSession(reason: 'app_start_diagnostic_build');
+  BleTrace.marker('app_start');
   AppLogger.log('APP', 'Starting StrideFree');
   FlutterError.onError = (details) {
+    BleTrace.event(
+      'APP',
+      'flutter_error',
+      detail: '${details.exceptionAsString()}\n${details.stack ?? ''}',
+    );
     AppLogger.log(
       'FLUTTER_ERROR',
       '${details.exceptionAsString()}\n${details.stack ?? ''}',
@@ -30,6 +38,7 @@ Future<void> main() async {
     FlutterError.presentError(details);
   };
   PlatformDispatcher.instance.onError = (error, stack) {
+    BleTrace.event('APP', 'platform_error', detail: '$error\n$stack');
     AppLogger.log('PLATFORM_ERROR', '$error\n$stack');
     return false;
   };
@@ -219,10 +228,10 @@ class _RootNavState extends State<RootNav> {
   Widget build(BuildContext context) => ValueListenableBuilder<int>(
     valueListenable: index,
     builder: (context, selected, _) {
-      final (workoutMinimized, workoutScreenVisible) =
-          context.select<WorkoutController, (bool, bool)>(
-        (w) => (w.workoutMinimized, w.workoutScreenVisible),
-      );
+      final (workoutMinimized, workoutScreenVisible) = context
+          .select<WorkoutController, (bool, bool)>(
+            (w) => (w.workoutMinimized, w.workoutScreenVisible),
+          );
       return Scaffold(
         body: Center(
           child: ConstrainedBox(
@@ -246,7 +255,14 @@ class _RootNavState extends State<RootNav> {
             NavigationBar(
               selectedIndex: selected,
               onDestinationSelected: (value) {
-                if (value != index.value) index.value = value;
+                if (value != index.value) {
+                  BleTrace.marker(
+                    'tab_changed',
+                    detail:
+                        'from=${index.value} to=$value workoutMinimized=$workoutMinimized',
+                  );
+                  index.value = value;
+                }
               },
               destinations: [
                 NavigationDestination(

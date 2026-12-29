@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 
+import '../ble_trace.dart';
 import '../devices.dart';
 import '../fitshow.dart';
 import '../l10n.dart';
@@ -49,6 +50,21 @@ class _ScanSheetState extends State<_ScanSheet> {
 
   void _refreshResults(List<ScanResult> source) {
     _rawResults = source;
+    for (final result in source) {
+      final adv = result.advertisementData;
+      BleTrace.event(
+        'BLE',
+        'scan_result',
+        detail:
+            'kind=${widget.kind} device=${result.device.remoteId.str} '
+            'platformName=${result.device.platformName} advName=${adv.advName} '
+            'rssi=${result.rssi} connectable=${adv.connectable} '
+            'services=${adv.serviceUuids.map((g) => g.str).join(',')} '
+            'manufacturerData=${adv.manufacturerData.entries.map((e) => '${e.key}:${BleTrace.compactHex(e.value)}').join(',')} '
+            'serviceData=${adv.serviceData.entries.map((e) => '${e.key.str}:${BleTrace.compactHex(e.value)}').join(',')} '
+            'txPower=${adv.txPowerLevel}',
+      );
+    }
     final out = <ScanResult>[];
     final len = source.length;
     for (int i = 0; i < len; ++i) {
@@ -99,12 +115,23 @@ class _ScanSheetState extends State<_ScanSheet> {
     super.initState();
     _sub = FlutterBluePlus.scanResults.listen(_refreshResults);
     _scanSub = FlutterBluePlus.isScanning.listen((value) {
+      BleTrace.event(
+        'BLE',
+        'scan_state',
+        detail: 'scanning=$value kind=${widget.kind}',
+      );
       if (mounted) _scanning.value = value;
     });
     _start();
   }
 
   Future<void> _start() async {
+    BleTrace.event(
+      'BLE',
+      'scan_start_requested',
+      detail:
+          'kind=${widget.kind} showAll=${_showAll.value} services=${services.map((g) => g.str).join(',')}',
+    );
     _error.value = null;
     try {
       if (!await FlutterBluePlus.isSupported) {
@@ -137,13 +164,19 @@ class _ScanSheetState extends State<_ScanSheet> {
           return;
         }
       }
+      BleTrace.event(
+        'BLE',
+        'scan_start_call',
+        detail: 'timeoutSec=8 mode=balanced',
+      );
       await FlutterBluePlus.startScan(
         withServices: _showAll.value ? _kNoServices : services,
         webOptionalServices: _kWebServices,
         androidScanMode: AndroidScanMode.balanced,
         timeout: const Duration(seconds: 8),
       );
-    } catch (e) {
+    } catch (e, st) {
+      BleTrace.event('BLE', 'scan_start_error', detail: 'error=$e stack=$st');
       if (!mounted) return;
       final msg = e.toString();
       _error.value = msg.contains('BLUETOOTH_SCAN')
@@ -162,6 +195,7 @@ class _ScanSheetState extends State<_ScanSheet> {
   void dispose() {
     _sub?.cancel();
     _scanSub?.cancel();
+    BleTrace.event('BLE', 'scan_sheet_dispose', detail: 'kind=${widget.kind}');
     if (FlutterBluePlus.isScanningNow) {
       FlutterBluePlus.stopScan();
     }
@@ -296,6 +330,12 @@ class _ScanSheetState extends State<_ScanSheet> {
                                 subtitle: Text(label ?? device.remoteId.str),
                                 trailing: Text('${result.rssi} dBm'),
                                 onTap: () async {
+                                  BleTrace.event(
+                                    'BLE',
+                                    'scan_device_selected',
+                                    detail:
+                                        'kind=${widget.kind} device=${device.remoteId.str} name=$name rssi=${result.rssi}',
+                                  );
                                   if (FlutterBluePlus.isScanningNow) {
                                     await FlutterBluePlus.stopScan();
                                   }

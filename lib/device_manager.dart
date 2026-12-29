@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 
+import 'ble_trace.dart';
 import 'devices.dart';
 import 'l10n.dart';
 import 'hr_processor.dart';
@@ -124,7 +125,10 @@ class BleDeviceManager extends ChangeNotifier {
     _preferFitShow = preferFitShow;
   }
 
-  Future<void> connectDemo() => _attach(() async => SimulatedTreadmill());
+  Future<void> connectDemo() {
+    BleTrace.marker('connect_demo_requested');
+    return _attach(() async => SimulatedTreadmill());
+  }
 
   Future<void> connectTreadmill(
     BluetoothDevice device, [
@@ -155,6 +159,12 @@ class BleDeviceManager extends ChangeNotifier {
     BluetoothDevice? device,
     bool silent = false,
   }) async {
+    BleTrace.event(
+      'BLE',
+      'attach_treadmill_start',
+      detail:
+          'device=${device?.remoteId.str} silent=$silent disposed=$_disposed',
+    );
     if (_disposed) return false;
     _stopReconnect();
     if (!silent) {
@@ -172,13 +182,21 @@ class BleDeviceManager extends ChangeNotifier {
         return false;
       }
       treadmill = t;
+      BleTrace.event(
+        'BLE',
+        'attach_treadmill_success',
+        detail:
+            'name=${t.name} demo=${t.isDemo} device=${device?.remoteId.str}',
+      );
       _reconnectDevice = t.isDemo ? null : device;
       _reconnectAttempts = 0;
       last = const TreadmillData();
 
       _dataSub = t.data.listen((d) {
+        BleTrace.event('APP', 'treadmill_data_to_manager', detail: '$d');
         if (_disposed) return;
-        final statusChanged = d.safetyStop != last.safetyStop ||
+        final statusChanged =
+            d.safetyStop != last.safetyStop ||
             d.hardwarePaused != last.hardwarePaused;
         final heartbeatDue =
             _clock.elapsedMilliseconds - _lastDataForwardMs >= _dataHeartbeatMs;
@@ -195,6 +213,12 @@ class BleDeviceManager extends ChangeNotifier {
       });
 
       _connSub = t.connection.listen((isConnected) {
+        BleTrace.event(
+          'BLE',
+          'treadmill_connection_stream',
+          detail:
+              'connected=$isConnected name=${t.name} training=$_training keepAlive=$keepAlive',
+        );
         if (_disposed) return;
         if (!_connCtrl.isClosed) _connCtrl.add(isConnected);
         if (!isConnected && treadmill == t) {
@@ -208,7 +232,13 @@ class BleDeviceManager extends ChangeNotifier {
 
       if (!_connCtrl.isClosed) _connCtrl.add(true);
       ok = true;
-    } catch (e) {
+    } catch (e, st) {
+      BleTrace.event(
+        'BLE',
+        'attach_treadmill_error',
+        detail:
+            'device=${device?.remoteId.str} silent=$silent error=$e stack=$st',
+      );
       if (!silent) error = _formatBleErr(e);
       if (!_connCtrl.isClosed) _connCtrl.add(false);
     } finally {
@@ -223,6 +253,12 @@ class BleDeviceManager extends ChangeNotifier {
     required bool shouldReconnect,
   }) async {
     if (_disposed || treadmill != t) return;
+    BleTrace.event(
+      'BLE',
+      'treadmill_disconnected_handling',
+      detail:
+          'name=${t.name} shouldReconnect=$shouldReconnect training=$_training keepAlive=$keepAlive',
+    );
     await _clearTreadmill(disconnectDevice: false);
     if (shouldReconnect) {
       _scheduleReconnect();
@@ -244,6 +280,12 @@ class BleDeviceManager extends ChangeNotifier {
       return;
     }
     reconnecting = true;
+    BleTrace.event(
+      'BLE',
+      'reconnect_scheduled',
+      detail:
+          'device=${_reconnectDevice?.remoteId.str} delaySec=3 maxAttempts=$_maxReconnectAttempts',
+    );
     error = tx(
       'Połączenie zerwane, ponowne łączenie…',
       'Connection lost, reconnecting…',
@@ -274,6 +316,11 @@ class BleDeviceManager extends ChangeNotifier {
       }
       _reconnectInFlight = true;
       _reconnectAttempts++;
+      BleTrace.event(
+        'BLE',
+        'reconnect_attempt',
+        detail: 'attempt=$_reconnectAttempts device=${device.remoteId.str}',
+      );
       try {
         final ok = await _attach(
           () => connectAnyTreadmill(
@@ -323,6 +370,10 @@ class BleDeviceManager extends ChangeNotifier {
   }
 
   Future<void> disconnectTreadmill() async {
+    BleTrace.marker(
+      'disconnect_treadmill_requested',
+      detail: 'name=${treadmill?.name}',
+    );
     _stopReconnect();
     keepAlive = false;
     _training = false;
@@ -333,6 +384,7 @@ class BleDeviceManager extends ChangeNotifier {
   }
 
   void setTrainingState(bool running) {
+    BleTrace.marker('training_state_changed', detail: 'running=$running');
     _training = running;
     if (!running) {
       _stopReconnect();
@@ -340,6 +392,10 @@ class BleDeviceManager extends ChangeNotifier {
   }
 
   Future<void> connectHrm(BluetoothDevice d) async {
+    BleTrace.marker(
+      'connect_hrm_requested',
+      detail: 'device=${d.remoteId.str}',
+    );
     if (_disposed) return;
     busy = true;
     error = null;
@@ -381,7 +437,12 @@ class BleDeviceManager extends ChangeNotifier {
           unawaited(disconnectHrm());
         }
       });
-    } catch (e) {
+    } catch (e, st) {
+      BleTrace.event(
+        'HR',
+        'manager_connect_error',
+        detail: 'error=$e stack=$st',
+      );
       error = _formatBleErr(e);
     } finally {
       busy = false;
@@ -390,6 +451,7 @@ class BleDeviceManager extends ChangeNotifier {
   }
 
   Future<void> disconnectHrm() async {
+    BleTrace.marker('disconnect_hrm_requested', detail: 'name=${hrm?.name}');
     final m = hrm;
     hrm = null;
     strapHr = null;

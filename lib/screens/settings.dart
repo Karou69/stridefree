@@ -8,6 +8,7 @@ import 'package:provider/provider.dart';
 
 import '../ai_generator.dart';
 import '../app_logger.dart';
+import '../ble_trace.dart';
 import '../devices.dart';
 import '../l10n.dart';
 import '../ranking.dart';
@@ -634,6 +635,8 @@ class SettingsScreen extends StatelessWidget {
             ),
           ]),
           _Section(tx('Diagnostyka', 'Diagnostics'), [
+            const _BleTraceSection(),
+            const Divider(height: 24),
             ListTile(
               contentPadding: EdgeInsets.zero,
               leading: const Icon(Icons.bug_report_outlined),
@@ -730,6 +733,190 @@ class SettingsScreen extends StatelessWidget {
     } finally {
       content.dispose();
     }
+  }
+}
+
+class _BleTraceSection extends StatefulWidget {
+  const _BleTraceSection();
+
+  @override
+  State<_BleTraceSection> createState() => _BleTraceSectionState();
+}
+
+class _BleTraceSectionState extends State<_BleTraceSection> {
+  bool _busy = false;
+  String? _path;
+  int _size = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    BleTrace.instance.revision.addListener(_refreshSoon);
+    _refresh();
+  }
+
+  @override
+  void dispose() {
+    BleTrace.instance.revision.removeListener(_refreshSoon);
+    super.dispose();
+  }
+
+  void _refreshSoon() {
+    if (mounted) _refresh();
+  }
+
+  Future<void> _refresh() async {
+    final file = await BleTrace.instance.latestFile();
+    final size = file == null ? 0 : await file.length();
+    if (!mounted) return;
+    setState(() {
+      _path = file?.path ?? BleTrace.instance.currentPath;
+      _size = size;
+    });
+  }
+
+  Future<void> _run(Future<void> Function() action) async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      await action();
+    } finally {
+      if (mounted) setState(() => _busy = false);
+      await _refresh();
+    }
+  }
+
+  String get _sizeLabel {
+    if (_size < 1024) return '$_size B';
+    if (_size < 1024 * 1024) return '${(_size / 1024).toStringAsFixed(1)} KB';
+    return '${(_size / (1024 * 1024)).toStringAsFixed(2)} MB';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final trace = BleTrace.instance;
+    final messenger = ScaffoldMessenger.of(context);
+    final cs = Theme.of(context).colorScheme;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: Text(
+            tx(
+              'Logowanie BLE bieżni (diagnostyka)',
+              'Treadmill BLE trace (diagnostics)',
+            ),
+          ),
+          subtitle: Text(
+            trace.sessionActive
+                ? tx(
+                    'Aktywne od startu aplikacji. Zapisuje surowe pakiety FTMS/FitShow i znaczniki treningu.',
+                    'Active since app start. Records raw FTMS/FitShow packets and workout markers.',
+                  )
+                : tx(
+                    'Wyłączone. Włącz przed połączeniem z bieżnią.',
+                    'Off. Turn on before connecting to the treadmill.',
+                  ),
+          ),
+          value: trace.enabled && trace.sessionActive,
+          onChanged: _busy
+              ? null
+              : (value) => _run(() => trace.setEnabled(value)),
+        ),
+        Text(
+          _path ?? tx('Brak pliku logu', 'No log file yet'),
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+          style: Theme.of(context).textTheme.bodySmall,
+        ),
+        const SizedBox(height: 4),
+        Text(
+          '${tx('Rozmiar', 'Size')}: $_sizeLabel · '
+          '${tx('w kolejce', 'queued')}: ${trace.queuedLines}'
+          '${trace.lastError == null ? '' : '\n${tx('Błąd zapisu', 'Write error')}: ${trace.lastError}'}',
+          style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            FilledButton.tonalIcon(
+              onPressed: _busy
+                  ? null
+                  : () => _run(() async {
+                      if (trace.sessionActive) {
+                        await trace.stopSession(reason: 'settings_stop');
+                      }
+                      await trace.startSession(reason: 'settings_new_session');
+                    }),
+              icon: const Icon(Icons.fiber_manual_record),
+              label: Text(tx('Nowa sesja logu', 'New log session')),
+            ),
+            FilledButton.tonalIcon(
+              onPressed: _busy
+                  ? null
+                  : () => _run(() async {
+                      await trace.flush();
+                      final file = await trace.latestFile();
+                      if (file == null || !mounted) return;
+                      final bytes = await file.readAsBytes();
+                      final name = file.uri.pathSegments.last;
+                      await FilePicker.saveFile(
+                        dialogTitle: tx('Zapisz log BLE', 'Save BLE trace'),
+                        fileName: name,
+                        bytes: bytes,
+                      );
+                    }),
+              icon: const Icon(Icons.save_alt),
+              label: Text(tx('Eksportuj ostatni log', 'Export latest log')),
+            ),
+            OutlinedButton.icon(
+              onPressed: _busy
+                  ? null
+                  : () => _run(() async {
+                      BleTrace.marker('manual_marker_from_settings');
+                      await trace.flush();
+                      if (!mounted) return;
+                      messenger.showSnackBar(
+                        SnackBar(
+                          content: Text(
+                            tx(
+                              'Dodano znacznik do logu BLE',
+                              'Marker added to BLE trace',
+                            ),
+                          ),
+                        ),
+                      );
+                    }),
+              icon: const Icon(Icons.bookmark_add_outlined),
+              label: Text(tx('Dodaj znacznik', 'Add marker')),
+            ),
+            OutlinedButton.icon(
+              onPressed: _busy
+                  ? null
+                  : () => _run(() async {
+                      final deleted = await trace.clearOldLogs();
+                      if (!mounted) return;
+                      messenger.showSnackBar(
+                        SnackBar(
+                          content: Text(
+                            tx(
+                              'Usunięto starych logów: $deleted',
+                              'Deleted old logs: $deleted',
+                            ),
+                          ),
+                        ),
+                      );
+                    }),
+              icon: const Icon(Icons.delete_sweep_outlined),
+              label: Text(tx('Wyczyść stare logi', 'Clear old logs')),
+            ),
+          ],
+        ),
+      ],
+    );
   }
 }
 

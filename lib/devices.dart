@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 
 import 'app_logger.dart';
+import 'ble_trace.dart';
 import 'fitshow.dart';
 import 'ftms_translator.dart';
 import 'l10n.dart';
@@ -57,6 +58,39 @@ String _hexBytes(List<int> bytes) {
   return out.toString();
 }
 
+void _traceDiscovery(String protocol, List<BluetoothService> services) {
+  BleTrace.event(
+    protocol,
+    'discover_services_result',
+    detail: 'serviceCount=${services.length}',
+  );
+  for (final service in services) {
+    BleTrace.event(
+      protocol,
+      'service_discovered',
+      serviceUuid: service.uuid.str,
+      detail:
+          'primary=${service.isPrimary} characteristicCount=${service.characteristics.length} '
+          'includedServices=${service.includedServices.map((s) => s.uuid.str).join(',')}',
+    );
+    for (final characteristic in service.characteristics) {
+      final p = characteristic.properties;
+      BleTrace.event(
+        protocol,
+        'characteristic_discovered',
+        serviceUuid: service.uuid.str,
+        characteristicUuid: characteristic.uuid.str,
+        detail:
+            'read=${p.read} write=${p.write} writeWithoutResponse=${p.writeWithoutResponse} '
+            'notify=${p.notify} indicate=${p.indicate} broadcast=${p.broadcast} '
+            'authenticatedSignedWrites=${p.authenticatedSignedWrites} '
+            'extendedProperties=${p.extendedProperties} '
+            'descriptors=${characteristic.descriptors.map((d) => d.uuid.str).join(',')}',
+      );
+    }
+  }
+}
+
 /// Tłumaczy ramki 2ACD / 2ADA na pewne wznowienie z bieżni.
 ///
 /// Logi HS-950WP pokazują dwa zdradliwe wzorce:
@@ -101,9 +135,7 @@ class HardwareResumeDetector {
     }
     _previousSpeedKmh = currentSpeed;
 
-    if (data.hardwarePaused == false &&
-        currentSpeed >= 0.8 &&
-        !_decelerating) {
+    if (data.hardwarePaused == false && currentSpeed >= 0.8 && !_decelerating) {
       return true;
     }
     return !_decelerating && currentSpeed >= 0.8 && _risingSamples >= 2;
@@ -316,15 +348,30 @@ Future<Treadmill> connectAnyTreadmill(
   bool fitshowMiles = false,
   bool preferFitShow = false,
 }) async {
+  BleTrace.event(
+    'BLE',
+    'treadmill_connect_requested',
+    detail:
+        'device=${device.remoteId.str} name=${device.platformName} adv=${device.advName} '
+        'age=$age weightKg=$weightKg fitshowMiles=$fitshowMiles preferFitShow=$preferFitShow',
+  );
   if (FlutterBluePlus.isScanningNow) {
+    BleTrace.event('BLE', 'stop_scan_before_treadmill_connect');
     await FlutterBluePlus.stopScan();
   }
-  await device.connect(
-    license: kBleLicense,
-    timeout: const Duration(seconds: 15),
-  );
   try {
+    await device.connect(
+      license: kBleLicense,
+      timeout: const Duration(seconds: 15),
+    );
+    BleTrace.event(
+      'BLE',
+      'treadmill_connected',
+      detail: 'device=${device.remoteId.str}',
+    );
+    BleTrace.event('BLE', 'discover_services_start');
     final services = await device.discoverServices();
+    _traceDiscovery('BLE', services);
     final ftms = _findService(services, ftmsService);
     if (ftms != null && !preferFitShow) {
       return await FtmsTreadmill.attach(device, ftms);
@@ -336,17 +383,43 @@ Future<Treadmill> connectAnyTreadmill(
       weightKg: weightKg,
       miles: fitshowMiles,
     );
-    if (fs != null) return fs;
-    if (ftms != null) return await FtmsTreadmill.attach(device, ftms);
-  } catch (e) {
+    if (fs != null) {
+      BleTrace.event('FitShow', 'protocol_selected');
+      return fs;
+    }
+    if (ftms != null) {
+      BleTrace.event('FTMS', 'protocol_selected_after_fitshow_miss');
+      return await FtmsTreadmill.attach(device, ftms);
+    }
+    BleTrace.event('BLE', 'no_supported_treadmill_protocol');
+  } catch (e, st) {
+    BleTrace.event(
+      'BLE',
+      'treadmill_connect_or_setup_error',
+      detail: 'error=$e stack=$st',
+    );
     try {
+      BleTrace.event('BLE', 'disconnect_after_setup_error');
       await device.disconnect();
-    } catch (_) {}
+    } catch (disconnectError) {
+      BleTrace.event(
+        'BLE',
+        'disconnect_after_setup_error_failed',
+        detail: 'error=$disconnectError',
+      );
+    }
     rethrow;
   }
   try {
+    BleTrace.event('BLE', 'disconnect_no_supported_protocol');
     await device.disconnect();
-  } catch (_) {}
+  } catch (e) {
+    BleTrace.event(
+      'BLE',
+      'disconnect_no_supported_protocol_failed',
+      detail: 'error=$e',
+    );
+  }
   throw Exception(
     tx(
       'Nie znaleziono obsługiwanego protokołu bieżni w tym urządzeniu (FTMS ani FitShow).',
@@ -405,12 +478,24 @@ class FtmsTreadmill extends Treadmill {
   ) async {
     final t = FtmsTreadmill._(device);
     await t._setup(ftms);
+    t._traceSetupComplete();
     return t;
   }
 
   Future<void> _setup(BluetoothService ftms) async {
+    BleTrace.event(
+      'FTMS',
+      'setup_start',
+      serviceUuid: ftms.uuid.str,
+      detail: 'device=${device.remoteId.str} name=$name',
+    );
     _subs.add(
       device.connectionState.listen((s) {
+        BleTrace.event(
+          'FTMS',
+          'connection_state',
+          detail: 'state=$s device=${device.remoteId.str}',
+        );
         if (!_conn.isClosed) {
           _conn.add(s == BluetoothConnectionState.connected);
         }
@@ -424,6 +509,15 @@ class FtmsTreadmill extends Treadmill {
     if (dataC != null) {
       _subs.add(
         dataC.onValueReceived.listen((v) {
+          BleTrace.rx(
+            'FTMS',
+            'treadmill_data_notify',
+            serviceUuid: ftms.uuid.str,
+            characteristicUuid: dataC.uuid.str,
+            bytes: v,
+            detail:
+                'disposed=$_disposed paused=$_paused stopping=$_stopping waitingHardwareStart=$_waitingForHardwareStart',
+          );
           if (_data.isClosed || _disposed) return;
           // Pakiet pomocniczy producenta (01 20 00 00 00, bit 13 flag) nie
           // jest ramką FTMS Treadmill Data i nie powinien generować zdarzeń.
@@ -487,6 +581,12 @@ class FtmsTreadmill extends Treadmill {
             _wasPaused = true;
           }
 
+          BleTrace.event(
+            'FTMS',
+            'treadmill_data_parsed',
+            detail:
+                'parsed=$parsed merged=$_merged duplicate=${parsed.isSubsetOf(_merged)}',
+          );
           // Nawet przy identycznych wartościach ramka 2ACD potwierdza, że
           // połączenie BLE żyje. Bez tego „oddechu” aplikacja po 4 s
           // zgłaszała fałszywy hardware_pause_detected w trakcie biegu.
@@ -502,21 +602,65 @@ class FtmsTreadmill extends Treadmill {
           _data.add(_merged);
         }),
       );
+      BleTrace.event(
+        'FTMS',
+        'subscribe_start',
+        serviceUuid: ftms.uuid.str,
+        characteristicUuid: dataC.uuid.str,
+        detail: 'kind=treadmill_data',
+      );
       await dataC.setNotifyValue(true);
+      BleTrace.event(
+        'FTMS',
+        'subscribe_success',
+        serviceUuid: ftms.uuid.str,
+        characteristicUuid: dataC.uuid.str,
+        detail: 'kind=treadmill_data isNotifying=${dataC.isNotifying}',
+      );
     }
 
     final statusC = find(fitnessMachineStatusChar);
     if (statusC != null) {
       _subs.add(statusC.onValueReceived.listen(_onMachineStatus));
       try {
+        BleTrace.event(
+          'FTMS',
+          'subscribe_start',
+          serviceUuid: ftms.uuid.str,
+          characteristicUuid: statusC.uuid.str,
+          detail: 'kind=machine_status',
+        );
         await statusC.setNotifyValue(true);
+        BleTrace.event(
+          'FTMS',
+          'subscribe_success',
+          serviceUuid: ftms.uuid.str,
+          characteristicUuid: statusC.uuid.str,
+          detail: 'kind=machine_status isNotifying=${statusC.isNotifying}',
+        );
       } catch (_) {}
     }
 
     final sr = find(speedRangeChar);
     if (sr != null) {
       try {
-        final r = _Reader(await sr.read());
+        BleTrace.event(
+          'FTMS',
+          'read_start',
+          serviceUuid: ftms.uuid.str,
+          characteristicUuid: sr.uuid.str,
+          detail: 'kind=speed_range',
+        );
+        final rawSpeedRange = await sr.read();
+        BleTrace.rx(
+          'FTMS',
+          'read_result',
+          serviceUuid: ftms.uuid.str,
+          characteristicUuid: sr.uuid.str,
+          bytes: rawSpeedRange,
+          detail: 'kind=speed_range',
+        );
+        final r = _Reader(rawSpeedRange);
         if (r.has(4)) {
           minSpeed = r.u16() / 100;
           maxSpeed = r.u16() / 100;
@@ -528,7 +672,23 @@ class FtmsTreadmill extends Treadmill {
     supportsIncline = ir != null;
     if (ir != null) {
       try {
-        final r = _Reader(await ir.read());
+        BleTrace.event(
+          'FTMS',
+          'read_start',
+          serviceUuid: ftms.uuid.str,
+          characteristicUuid: ir.uuid.str,
+          detail: 'kind=incline_range',
+        );
+        final rawInclineRange = await ir.read();
+        BleTrace.rx(
+          'FTMS',
+          'read_result',
+          serviceUuid: ftms.uuid.str,
+          characteristicUuid: ir.uuid.str,
+          bytes: rawInclineRange,
+          detail: 'kind=incline_range',
+        );
+        final r = _Reader(rawInclineRange);
         if (r.has(4)) {
           minIncline = r.s16() / 10;
           maxIncline = r.s16() / 10;
@@ -542,12 +702,37 @@ class FtmsTreadmill extends Treadmill {
           !_cp!.properties.write && _cp!.properties.writeWithoutResponse;
       _subs.add(_cp!.onValueReceived.listen(_onControlResponse));
       try {
+        BleTrace.event(
+          'FTMS',
+          'subscribe_start',
+          serviceUuid: ftms.uuid.str,
+          characteristicUuid: _cp!.uuid.str,
+          detail: 'kind=control_point withoutResponse=$_cpWithoutResponse',
+        );
         await _cp!.setNotifyValue(true);
+        BleTrace.event(
+          'FTMS',
+          'subscribe_success',
+          serviceUuid: ftms.uuid.str,
+          characteristicUuid: _cp!.uuid.str,
+          detail: 'kind=control_point isNotifying=${_cp!.isNotifying}',
+        );
       } catch (_) {}
     }
   }
 
+  void _traceSetupComplete() => BleTrace.event('FTMS', 'setup_complete');
+
   void _onMachineStatus(List<int> v) {
+    BleTrace.rx(
+      'FTMS',
+      'machine_status_notify',
+      serviceUuid: ftmsService.str,
+      characteristicUuid: fitnessMachineStatusChar.str,
+      bytes: v,
+      detail:
+          'disposed=$_disposed stopping=$_stopping recovering=$_recoveringStart started=$_startedOnce',
+    );
     if (_disposed || v.isEmpty || _data.isClosed) return;
     final event = FtmsProtocolTranslator.translateStatus(v);
     final isAppEcho = _appStatusEchoGuard.consume(event.opcode);
@@ -704,6 +889,15 @@ class FtmsTreadmill extends Treadmill {
   }
 
   void _onControlResponse(List<int> v) {
+    BleTrace.rx(
+      'FTMS',
+      'control_point_notify',
+      serviceUuid: ftmsService.str,
+      characteristicUuid: controlPointChar.str,
+      bytes: v,
+      detail:
+          'disposed=$_disposed waiters=${_controlResponseWaiters.keys.join(',')}',
+    );
     if (_disposed || v.length < 3 || v[0] != 0x80) return;
     final op = v[1];
     final res = v[2];
@@ -724,12 +918,28 @@ class FtmsTreadmill extends Treadmill {
     required Duration timeout,
   }) async {
     final op = command.first;
+    BleTrace.event(
+      'FTMS',
+      'write_and_wait_start',
+      detail: 'op=$op timeoutMs=${timeout.inMilliseconds}',
+    );
     final waiter = Completer<int>();
     _controlResponseWaiters[op] = waiter;
     try {
       await _write(command);
-      return await waiter.future.timeout(timeout);
-    } on TimeoutException {
+      final result = await waiter.future.timeout(timeout);
+      BleTrace.event(
+        'FTMS',
+        'write_and_wait_result',
+        detail: 'op=$op result=$result',
+      );
+      return result;
+    } on TimeoutException catch (e) {
+      BleTrace.event(
+        'FTMS',
+        'write_and_wait_timeout',
+        detail: 'op=$op timeoutMs=${timeout.inMilliseconds} error=$e',
+      );
       return null;
     } finally {
       if (identical(_controlResponseWaiters[op], waiter)) {
@@ -740,6 +950,14 @@ class FtmsTreadmill extends Treadmill {
 
   Future<void> _write(List<int> bytes) {
     final cp = _cp;
+    BleTrace.tx(
+      'FTMS',
+      'write_queued',
+      serviceUuid: ftmsService.str,
+      characteristicUuid: controlPointChar.str,
+      bytes: bytes,
+      detail: 'cpMissing=${cp == null} disposed=$_disposed stopping=$_stopping',
+    );
     if (cp == null || _disposed) return Future.value();
     _writeLock = _writeLock.then((_) async {
       if (_disposed) return;
@@ -747,6 +965,13 @@ class FtmsTreadmill extends Treadmill {
       if (_stopping &&
           bytes.isNotEmpty &&
           (bytes[0] == 0x02 || bytes[0] == 0x03)) {
+        BleTrace.tx(
+          'FTMS',
+          'write_skipped_stopping',
+          serviceUuid: ftmsService.str,
+          characteristicUuid: cp.uuid.str,
+          bytes: bytes,
+        );
         return;
       }
       try {
@@ -754,11 +979,35 @@ class FtmsTreadmill extends Treadmill {
           'FTMS_TX',
           'write ${_hexBytes(bytes)} (withoutResp=$_cpWithoutResponse)',
         );
+        BleTrace.tx(
+          'FTMS',
+          'write_start',
+          serviceUuid: ftmsService.str,
+          characteristicUuid: cp.uuid.str,
+          bytes: bytes,
+          detail: 'withoutResponse=$_cpWithoutResponse timeoutMs=4000',
+        );
         await cp
             .write(bytes, withoutResponse: _cpWithoutResponse)
             .timeout(const Duration(seconds: 4));
-      } catch (e) {
+        BleTrace.tx(
+          'FTMS',
+          'write_success',
+          serviceUuid: ftmsService.str,
+          characteristicUuid: cp.uuid.str,
+          bytes: bytes,
+          detail: 'withoutResponse=$_cpWithoutResponse',
+        );
+      } catch (e, st) {
         AppLogger.log('FTMS_ERR', 'FTMS write error: $e');
+        BleTrace.tx(
+          'FTMS',
+          e is TimeoutException ? 'write_timeout' : 'write_error',
+          serviceUuid: ftmsService.str,
+          characteristicUuid: cp.uuid.str,
+          bytes: bytes,
+          detail: 'withoutResponse=$_cpWithoutResponse error=$e stack=$st',
+        );
       }
     });
     return _writeLock;
@@ -766,6 +1015,10 @@ class FtmsTreadmill extends Treadmill {
 
   @override
   Future<void> start() async {
+    BleTrace.marker(
+      'ftms_start_intent',
+      detail: 'wasPaused=$_wasPaused startedOnce=$_startedOnce',
+    );
     AppLogger.log('FTMS', 'start() called (wasPaused=$_wasPaused)');
     _stopRetryTimer?.cancel();
     _startRecoveryTimer?.cancel();
@@ -820,6 +1073,7 @@ class FtmsTreadmill extends Treadmill {
 
   @override
   Future<void> pause() {
+    BleTrace.marker('ftms_pause_intent');
     AppLogger.log('FTMS', 'pause() called');
     _stopRetryTimer?.cancel();
     _startRecoveryTimer?.cancel();
@@ -842,6 +1096,7 @@ class FtmsTreadmill extends Treadmill {
 
   @override
   Future<void> stop() async {
+    BleTrace.marker('ftms_stop_intent', detail: 'speed=${_merged.speedKmh}');
     _startSeq++;
     _stopRetryTimer?.cancel();
     _startRecoveryTimer?.cancel();
@@ -865,7 +1120,18 @@ class FtmsTreadmill extends Treadmill {
       0x01,
     ], timeout: const Duration(milliseconds: 800));
     if (stopRes != 0x01) {
+      BleTrace.event(
+        'FTMS',
+        'stop_retry_scheduled',
+        detail: 'delayMs=500 stopResult=$stopRes speed=${_merged.speedKmh}',
+      );
       _stopRetryTimer = Timer(const Duration(milliseconds: 500), () {
+        BleTrace.event(
+          'FTMS',
+          'stop_retry_timer_fired',
+          detail:
+              'disposed=$_disposed stopping=$_stopping speed=${_merged.speedKmh}',
+        );
         if (!_disposed && _stopping && (_merged.speedKmh ?? 0) >= 0.3) {
           unawaited(_write([0x08, 0x01]));
         }
@@ -875,6 +1141,11 @@ class FtmsTreadmill extends Treadmill {
 
   @override
   Future<void> setSpeed(double kmh) {
+    BleTrace.marker(
+      'ftms_set_speed_intent',
+      detail:
+          'kmh=$kmh stopping=$_stopping paused=$_paused recovering=$_recoveringStart',
+    );
     if (_stopping || _paused || (_recoveringStart && !_startCommandSent)) {
       return Future.value();
     }
@@ -885,6 +1156,11 @@ class FtmsTreadmill extends Treadmill {
 
   @override
   Future<void> setIncline(double pct) {
+    BleTrace.marker(
+      'ftms_set_incline_intent',
+      detail:
+          'pct=$pct supportsIncline=$supportsIncline stopping=$_stopping paused=$_paused recovering=$_recoveringStart',
+    );
     if (!supportsIncline || _stopping || _paused || _recoveringStart) {
       return Future.value();
     }
@@ -895,6 +1171,11 @@ class FtmsTreadmill extends Treadmill {
 
   @override
   Future<void> disconnect() async {
+    BleTrace.event(
+      'FTMS',
+      'disconnect_requested',
+      detail: 'disposed=$_disposed',
+    );
     if (_disposed) return;
     _disposed = true;
     _startSeq++;
@@ -917,7 +1198,11 @@ class FtmsTreadmill extends Treadmill {
     _controlResponseWaiters.clear();
     try {
       await device.disconnect();
-    } catch (_) {}
+      BleTrace.event('FTMS', 'disconnect_success');
+    } catch (e, st) {
+      BleTrace.event('FTMS', 'disconnect_error', detail: 'error=$e stack=$st');
+    }
+    await BleTrace.instance.flush();
     await disposeResources();
   }
 
@@ -1046,24 +1331,37 @@ class HeartRateMonitor {
   Stream<bool> get connection => _conn.stream;
 
   static Future<HeartRateMonitor> connect(BluetoothDevice device) async {
+    BleTrace.event(
+      'HR',
+      'connect_requested',
+      detail: 'device=${device.remoteId.str} name=${device.platformName}',
+    );
     if (FlutterBluePlus.isScanningNow) {
       await FlutterBluePlus.stopScan();
     }
     final m = HeartRateMonitor._(device);
-    await device.connect(
-      license: kBleLicense,
-      timeout: const Duration(seconds: 15),
-    );
     try {
+      await device.connect(
+        license: kBleLicense,
+        timeout: const Duration(seconds: 15),
+      );
+      BleTrace.event(
+        'HR',
+        'connected',
+        detail: 'device=${device.remoteId.str}',
+      );
       m._subs.add(
         device.connectionState.listen((s) {
+          BleTrace.event('HR', 'connection_state', detail: 'state=$s');
           if (!m._conn.isClosed) {
             m._conn.add(s == BluetoothConnectionState.connected);
           }
         }),
       );
 
+      BleTrace.event('HR', 'discover_services_start');
       final services = await device.discoverServices();
+      _traceDiscovery('HR', services);
       final svc = _findService(services, hrService);
       final c = svc == null
           ? null
@@ -1078,12 +1376,33 @@ class HeartRateMonitor {
       }
       m._subs.add(
         c.onValueReceived.listen((v) {
+          BleTrace.rx(
+            'HR',
+            'heart_rate_notify',
+            serviceUuid: hrService.str,
+            characteristicUuid: c.uuid.str,
+            bytes: v,
+          );
           final sample = parseHeartRateSample(v);
           if (!m._samples.isClosed) m._samples.add(sample);
           if (!m._hr.isClosed) m._hr.add(sample.bpm);
         }),
       );
+      BleTrace.event(
+        'HR',
+        'subscribe_start',
+        serviceUuid: hrService.str,
+        characteristicUuid: c.uuid.str,
+        detail: 'kind=heart_rate',
+      );
       await c.setNotifyValue(true);
+      BleTrace.event(
+        'HR',
+        'subscribe_success',
+        serviceUuid: hrService.str,
+        characteristicUuid: c.uuid.str,
+        detail: 'kind=heart_rate isNotifying=${c.isNotifying}',
+      );
 
       final batSvc = _findService(services, batteryService);
       final batChar = batSvc == null
@@ -1091,7 +1410,22 @@ class HeartRateMonitor {
           : _findCharacteristic(batSvc.characteristics, batteryLevelChar);
       if (batChar != null) {
         try {
+          BleTrace.event(
+            'HR',
+            'read_start',
+            serviceUuid: batteryService.str,
+            characteristicUuid: batChar.uuid.str,
+            detail: 'kind=battery',
+          );
           final val = await batChar.read();
+          BleTrace.rx(
+            'HR',
+            'read_result',
+            serviceUuid: batteryService.str,
+            characteristicUuid: batChar.uuid.str,
+            bytes: val,
+            detail: 'kind=battery',
+          );
           if (val.isNotEmpty) {
             m.batteryPct = val.first.clamp(0, 100);
             if (!m._battery.isClosed) m._battery.add(m.batteryPct);
@@ -1099,31 +1433,68 @@ class HeartRateMonitor {
           if (batChar.properties.notify) {
             m._subs.add(
               batChar.onValueReceived.listen((val) {
+                BleTrace.rx(
+                  'HR',
+                  'battery_notify',
+                  serviceUuid: batteryService.str,
+                  characteristicUuid: batChar.uuid.str,
+                  bytes: val,
+                );
                 if (val.isNotEmpty && !m._battery.isClosed) {
                   m.batteryPct = val.first.clamp(0, 100);
                   m._battery.add(m.batteryPct);
                 }
               }),
             );
+            BleTrace.event(
+              'HR',
+              'subscribe_start',
+              serviceUuid: batteryService.str,
+              characteristicUuid: batChar.uuid.str,
+              detail: 'kind=battery',
+            );
             await batChar.setNotifyValue(true);
+            BleTrace.event(
+              'HR',
+              'subscribe_success',
+              serviceUuid: batteryService.str,
+              characteristicUuid: batChar.uuid.str,
+              detail: 'kind=battery isNotifying=${batChar.isNotifying}',
+            );
           }
-        } catch (_) {}
+        } catch (e, st) {
+          BleTrace.event(
+            'HR',
+            'battery_setup_error',
+            detail: 'error=$e stack=$st',
+          );
+        }
       }
       return m;
-    } catch (e) {
+    } catch (e, st) {
+      BleTrace.event(
+        'HR',
+        'connect_or_setup_error',
+        detail: 'error=$e stack=$st',
+      );
       await m.disconnect();
       rethrow;
     }
   }
 
   Future<void> disconnect() async {
+    BleTrace.event('HR', 'disconnect_requested');
     for (final s in _subs) {
       await s.cancel();
     }
     _subs.clear();
     try {
       await device.disconnect();
-    } catch (_) {}
+      BleTrace.event('HR', 'disconnect_success');
+    } catch (e, st) {
+      BleTrace.event('HR', 'disconnect_error', detail: 'error=$e stack=$st');
+    }
+    await BleTrace.instance.flush();
     if (!_conn.isClosed) {
       _conn.add(false);
       await _conn.close();

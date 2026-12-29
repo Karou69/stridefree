@@ -5,6 +5,7 @@ import 'dart:collection';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 
+import 'ble_trace.dart';
 import 'devices.dart';
 import 'l10n.dart';
 import 'models.dart';
@@ -206,6 +207,13 @@ class FitShowTreadmill extends Treadmill {
         }
       }
     }
+    BleTrace.event(
+      'FitShow',
+      'try_attach_result',
+      detail:
+          'found=${txChar != null && rxChar != null} tx=${txChar?.uuid.str} rx=${rxChar?.uuid.str} '
+          'txService=${txChar?.serviceUuid.str} rxService=${rxChar?.serviceUuid.str}',
+    );
     if (txChar == null || rxChar == null) return null;
 
     final t = FitShowTreadmill._(device, miles ? 1.60934 : 1);
@@ -218,6 +226,15 @@ class FitShowTreadmill extends Treadmill {
   }
 
   Future<void> _setup({required int age, required double weightKg}) async {
+    BleTrace.event(
+      'FitShow',
+      'setup_start',
+      serviceUuid: _tx.serviceUuid.str,
+      characteristicUuid: _tx.uuid.str,
+      detail:
+          'device=${device.remoteId.str} name=$name rxService=${_rx.serviceUuid.str} '
+          'rx=${_rx.uuid.str} withoutResponse=$_withoutResponse age=$age weightKg=$weightKg speedFactor=$speedFactor',
+    );
     maxSpeed = 12;
     minSpeed = 1;
     maxIncline = 0;
@@ -225,6 +242,11 @@ class FitShowTreadmill extends Treadmill {
 
     _subs.add(
       device.connectionState.listen((s) {
+        BleTrace.event(
+          'FitShow',
+          'connection_state',
+          detail: 'state=$s device=${device.remoteId.str} fitshowState=$state',
+        );
         if (!_conn.isClosed) {
           _conn.add(s == BluetoothConnectionState.connected);
         }
@@ -241,8 +263,33 @@ class FitShowTreadmill extends Treadmill {
       }),
     );
 
-    _subs.add(_rx.onValueReceived.listen(_onRawBytes));
+    _subs.add(
+      _rx.onValueReceived.listen(
+        _onRawBytes,
+        onError: (Object e, StackTrace st) => BleTrace.event(
+          'FitShow',
+          'rx_notify_error',
+          serviceUuid: _rx.serviceUuid.str,
+          characteristicUuid: _rx.uuid.str,
+          detail: 'error=$e stack=$st',
+        ),
+      ),
+    );
+    BleTrace.event(
+      'FitShow',
+      'subscribe_start',
+      serviceUuid: _rx.serviceUuid.str,
+      characteristicUuid: _rx.uuid.str,
+      detail: 'kind=rx',
+    );
     await _rx.setNotifyValue(true);
+    BleTrace.event(
+      'FitShow',
+      'subscribe_success',
+      serviceUuid: _rx.serviceUuid.str,
+      characteristicUuid: _rx.uuid.str,
+      detail: 'kind=rx isNotifying=${_rx.isNotifying}',
+    );
 
     final now = DateTime.now();
     _send([
@@ -271,17 +318,36 @@ class FitShowTreadmill extends Treadmill {
       const Duration(milliseconds: 1000),
       (_) => _pollStatus(),
     );
+    BleTrace.event(
+      'FitShow',
+      'setup_complete',
+      detail: 'pollMs=1000 idleEvery=4',
+    );
   }
 
   int _idleSkip = 0;
 
   void _pollStatus() {
+    BleTrace.event(
+      'FitShow',
+      'poll_tick',
+      detail:
+          'state=$state disposed=$_disposed writing=$_writing queue=${_queue.length} idleSkip=$_idleSkip',
+    );
     if (_disposed || _writing || _queue.isNotEmpty) return;
     if (state != fsStateRunning &&
         state != fsStateStarting &&
         state != fsStatePaused) {
       if ((++_idleSkip & 3) != 0) return;
     }
+    BleTrace.tx(
+      'FitShow',
+      'poll_status_queued',
+      serviceUuid: _tx.serviceUuid.str,
+      characteristicUuid: _tx.uuid.str,
+      bytes: _statusFrame,
+      detail: 'state=$state queueBefore=${_queue.length}',
+    );
     _queue.add(_statusFrame);
     _drainQueue();
   }
@@ -294,11 +360,37 @@ class FitShowTreadmill extends Treadmill {
         while (_queue.isNotEmpty && !_disposed) {
           final frame = _queue.removeFirst();
           try {
+            BleTrace.tx(
+              'FitShow',
+              'write_start',
+              serviceUuid: _tx.serviceUuid.str,
+              characteristicUuid: _tx.uuid.str,
+              bytes: frame,
+              detail:
+                  'withoutResponse=$_withoutResponse timeoutMs=3000 queueRemaining=${_queue.length} state=$state',
+            );
             await _tx
                 .write(frame, withoutResponse: _withoutResponse)
                 .timeout(const Duration(seconds: 3));
-          } catch (e) {
+            BleTrace.tx(
+              'FitShow',
+              'write_success',
+              serviceUuid: _tx.serviceUuid.str,
+              characteristicUuid: _tx.uuid.str,
+              bytes: frame,
+              detail:
+                  'withoutResponse=$_withoutResponse queueRemaining=${_queue.length}',
+            );
+          } catch (e, st) {
             debugPrint('FitShow write error: $e');
+            BleTrace.tx(
+              'FitShow',
+              e is TimeoutException ? 'write_timeout' : 'write_error',
+              serviceUuid: _tx.serviceUuid.str,
+              characteristicUuid: _tx.uuid.str,
+              bytes: frame,
+              detail: 'withoutResponse=$_withoutResponse error=$e stack=$st',
+            );
           }
         }
       } finally {
@@ -311,12 +403,28 @@ class FitShowTreadmill extends Treadmill {
   }
 
   void _send(List<int> payload) {
+    BleTrace.tx(
+      'FitShow',
+      'send_payload_queued',
+      serviceUuid: _tx.serviceUuid.str,
+      characteristicUuid: _tx.uuid.str,
+      bytes: fsFrame(payload),
+      detail:
+          'payload=${BleTrace.hexBytes(payload)} disposed=$_disposed queueBefore=${_queue.length} state=$state',
+    );
     if (_disposed) return;
     if (payload.length >= 2 &&
         payload[0] == fsControl &&
         payload[1] == fsCtrlTarget) {
+      final beforeRemove = _queue.length;
       _queue.removeWhere(
         (f) => f.length >= 3 && f[1] == fsControl && f[2] == fsCtrlTarget,
+      );
+      BleTrace.event(
+        'FitShow',
+        'queue_target_frames_replaced',
+        detail:
+            'removed=${beforeRemove - _queue.length} queue=${_queue.length}',
       );
     }
     _queue.add(fsFrame(payload));
@@ -324,10 +432,24 @@ class FitShowTreadmill extends Treadmill {
   }
 
   void _onRawBytes(List<int> raw) {
+    BleTrace.rx(
+      'FitShow',
+      'rx_notify_raw',
+      serviceUuid: _rx.serviceUuid.str,
+      characteristicUuid: _rx.uuid.str,
+      bytes: raw,
+      detail:
+          'disposed=$_disposed bufferBefore=${_rxBuffer.length} state=$state',
+    );
     if (_disposed || raw.isEmpty) return;
     _rxBuffer.addAll(raw);
 
     if (_rxBuffer.length > 256) {
+      BleTrace.event(
+        'FitShow',
+        'rx_buffer_trimmed',
+        detail: 'before=${_rxBuffer.length} keep=128',
+      );
       _rxBuffer.removeRange(0, _rxBuffer.length - 128);
     }
 
@@ -346,6 +468,15 @@ class FitShowTreadmill extends Treadmill {
         if (endIdx == -1 || endIdx - startIdx + 1 > 48) break;
 
         final payload = fsUnframe(_rxBuffer, startIdx, endIdx + 1);
+        BleTrace.rx(
+          'FitShow',
+          payload == null ? 'rx_frame_candidate_invalid' : 'rx_frame_decoded',
+          serviceUuid: _rx.serviceUuid.str,
+          characteristicUuid: _rx.uuid.str,
+          bytes: _rxBuffer.sublist(startIdx, endIdx + 1),
+          detail:
+              'start=$startIdx end=$endIdx payload=${payload == null ? '-' : BleTrace.hexBytes(payload)}',
+        );
         if (payload != null) {
           _onPayload(payload);
           offset = endIdx + 1;
@@ -373,6 +504,14 @@ class FitShowTreadmill extends Treadmill {
   }
 
   void _onPayload(List<int> p) {
+    BleTrace.rx(
+      'FitShow',
+      'rx_payload',
+      serviceUuid: _rx.serviceUuid.str,
+      characteristicUuid: _rx.uuid.str,
+      bytes: p,
+      detail: 'disposed=$_disposed stateBefore=$state',
+    );
     if (_disposed || p.length < 2) return;
 
     if (p[0] == fsInfo) {
@@ -390,7 +529,21 @@ class FitShowTreadmill extends Treadmill {
     }
 
     final st = parseFitShowStatus(p, speedFactor: speedFactor);
-    if (st == null) return;
+    if (st == null) {
+      BleTrace.event(
+        'FitShow',
+        'rx_payload_not_status',
+        detail: 'payload=${BleTrace.hexBytes(p)}',
+      );
+      return;
+    }
+    BleTrace.event(
+      'FitShow',
+      'status_parsed',
+      detail:
+          'state=${st.state} speedKmh=${st.speedKmh} incline=${st.incline} elapsedS=${st.elapsedS} '
+          'kcal=${st.kcal} steps=${st.steps} heartRate=${st.heartRate} countdown=${st.countdown}',
+    );
     state = st.state;
 
     if (state == fsStateRunning && _pendingTarget && !_stopping) {
@@ -461,6 +614,11 @@ class FitShowTreadmill extends Treadmill {
 
   @override
   Future<void> start() async {
+    BleTrace.marker(
+      'fitshow_start_intent',
+      detail:
+          'state=$state wasPaused=$_wasPaused targetSpeed=$_targetSpeed targetIncline=$_targetIncline',
+    );
     _stopRetryTimer?.cancel();
     _stopping = false;
     final seq = ++_startSeq;
@@ -484,6 +642,7 @@ class FitShowTreadmill extends Treadmill {
 
   @override
   Future<void> pause() async {
+    BleTrace.marker('fitshow_pause_intent', detail: 'state=$state');
     _stopRetryTimer?.cancel();
     _startSeq++;
     _stopping = false;
@@ -494,6 +653,10 @@ class FitShowTreadmill extends Treadmill {
 
   @override
   Future<void> stop() async {
+    BleTrace.marker(
+      'fitshow_stop_intent',
+      detail: 'state=$state queue=${_queue.length}',
+    );
     _startSeq++;
     _stopRetryTimer?.cancel();
     _stopping = true;
@@ -504,7 +667,17 @@ class FitShowTreadmill extends Treadmill {
     _targetIncline = 0;
     _queue.clear();
     _send([fsControl, fsCtrlStop]);
+    BleTrace.event(
+      'FitShow',
+      'stop_retry_scheduled',
+      detail: 'delayMs=500 state=$state',
+    );
     _stopRetryTimer = Timer(const Duration(milliseconds: 500), () {
+      BleTrace.event(
+        'FitShow',
+        'stop_retry_timer_fired',
+        detail: 'disposed=$_disposed stopping=$_stopping state=$state',
+      );
       if (!_disposed && _stopping && state == fsStateRunning) {
         _send([fsControl, fsCtrlStop]);
       }
@@ -513,6 +686,10 @@ class FitShowTreadmill extends Treadmill {
 
   @override
   Future<void> setSpeed(double kmh) async {
+    BleTrace.marker(
+      'fitshow_set_speed_intent',
+      detail: 'kmh=$kmh state=$state stopping=$_stopping',
+    );
     if (_stopping) return;
     _targetSpeed = kmh.clamp(minSpeed, maxSpeed);
     if (state == fsStateRunning) {
@@ -524,6 +701,11 @@ class FitShowTreadmill extends Treadmill {
 
   @override
   Future<void> setIncline(double pct) async {
+    BleTrace.marker(
+      'fitshow_set_incline_intent',
+      detail:
+          'pct=$pct state=$state supportsIncline=$supportsIncline stopping=$_stopping',
+    );
     if (!supportsIncline || _stopping) return;
     _targetIncline = pct.clamp(minIncline, maxIncline);
     if (state == fsStateRunning) {
@@ -535,6 +717,12 @@ class FitShowTreadmill extends Treadmill {
 
   @override
   Future<void> disconnect() async {
+    BleTrace.event(
+      'FitShow',
+      'disconnect_requested',
+      detail:
+          'disposed=$_disposed state=$state queue=${_queue.length} rxBuffer=${_rxBuffer.length}',
+    );
     if (_disposed) return;
     _disposed = true;
     _startSeq++;
@@ -553,11 +741,37 @@ class FitShowTreadmill extends Treadmill {
     }
     _subs.clear();
     try {
+      BleTrace.event(
+        'FitShow',
+        'unsubscribe_start',
+        serviceUuid: _rx.serviceUuid.str,
+        characteristicUuid: _rx.uuid.str,
+      );
       await _rx.setNotifyValue(false);
-    } catch (_) {}
+      BleTrace.event(
+        'FitShow',
+        'unsubscribe_success',
+        serviceUuid: _rx.serviceUuid.str,
+        characteristicUuid: _rx.uuid.str,
+      );
+    } catch (e, st) {
+      BleTrace.event(
+        'FitShow',
+        'unsubscribe_error',
+        detail: 'error=$e stack=$st',
+      );
+    }
     try {
       await device.disconnect();
-    } catch (_) {}
+      BleTrace.event('FitShow', 'disconnect_success');
+    } catch (e, st) {
+      BleTrace.event(
+        'FitShow',
+        'disconnect_error',
+        detail: 'error=$e stack=$st',
+      );
+    }
+    await BleTrace.instance.flush();
     if (!_conn.isClosed) {
       _conn.add(false);
       await _conn.close();

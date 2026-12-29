@@ -11,6 +11,7 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 
 import 'ai_generator.dart';
 import 'background.dart';
+import 'ble_trace.dart';
 import 'tflite_coach.dart';
 import 'device_manager.dart';
 import 'devices.dart';
@@ -839,11 +840,42 @@ class WorkoutController extends ChangeNotifier {
 
   WorkoutController(this.dev, this.settings, this.history, {this.programs}) {
     _lifecycle = AppLifecycleListener(
-      onShow: _onLifecycleShown,
-      onResume: _onLifecycleShown,
-      onHide: _onLifecycleHidden,
-      onPause: _onLifecycleHidden,
-      onDetach: _autosave,
+      onShow: () {
+        BleTrace.marker(
+          'app_lifecycle_onShow',
+          detail: 'state=$state active=$active',
+        );
+        _onLifecycleShown();
+      },
+      onResume: () {
+        BleTrace.marker(
+          'app_lifecycle_onResume',
+          detail: 'state=$state active=$active',
+        );
+        _onLifecycleShown();
+      },
+      onHide: () {
+        BleTrace.marker(
+          'app_lifecycle_onHide',
+          detail: 'state=$state active=$active',
+        );
+        _onLifecycleHidden();
+      },
+      onPause: () {
+        BleTrace.marker(
+          'app_lifecycle_onPause',
+          detail: 'state=$state active=$active',
+        );
+        _onLifecycleHidden();
+      },
+      onDetach: () {
+        BleTrace.marker(
+          'app_lifecycle_onDetach',
+          detail: 'state=$state active=$active',
+        );
+        _autosave();
+        BleTrace.instance.flush();
+      },
     );
   }
 
@@ -944,6 +976,10 @@ class WorkoutController extends ChangeNotifier {
   bool get workoutMinimized => active && !workoutScreenVisible;
 
   void setWorkoutScreenVisible(bool visible) {
+    BleTrace.marker(
+      visible ? 'workout_screen_shown' : 'workout_minimized',
+      detail: 'state=$state active=$active elapsed=$elapsed',
+    );
     if (workoutScreenVisible == visible) return;
     workoutScreenVisible = visible;
     notifyListeners();
@@ -1106,6 +1142,11 @@ class WorkoutController extends ChangeNotifier {
     WorkoutProgram? program,
     Goal goal = Goal.none,
   }) async {
+    BleTrace.marker(
+      'workout_start_requested',
+      detail:
+          'program=${program?.name} goal=$goal treadmill=${dev.treadmill?.name} active=$active state=$state',
+    );
     final t = dev.treadmill;
     if (t == null || active || _disposed || _appActionInFlight) return false;
     _stopRetryTimer?.cancel();
@@ -1116,7 +1157,12 @@ class WorkoutController extends ChangeNotifier {
     _appActionInFlight = true;
     try {
       await t.startFromApp();
-    } catch (e) {
+    } catch (e, st) {
+      BleTrace.event(
+        'APP',
+        'workout_start_error',
+        detail: 'error=$e stack=$st',
+      );
       debugPrint('Treadmill start from app error: $e');
       return false;
     } finally {
@@ -1140,6 +1186,7 @@ class WorkoutController extends ChangeNotifier {
     _activeTitle = title;
     state = RunState.countdown;
     countdown = 3;
+    BleTrace.marker('workout_countdown_started', detail: 'title=$_activeTitle');
     _publishNotification(force: true);
     _notify();
     _timer = Timer.periodic(const Duration(seconds: 1), (_) async {
@@ -1230,6 +1277,10 @@ class WorkoutController extends ChangeNotifier {
     _lastTickMs = nowMs;
     _lastDataAtMs = nowMs;
     state = RunState.running;
+    BleTrace.marker(
+      'workout_running_started',
+      detail: 'title=$title goal=$goal',
+    );
     dev.keepAlive = true;
     dev.setTrainingState(true);
 
@@ -1278,6 +1329,11 @@ class WorkoutController extends ChangeNotifier {
   }
 
   void _onData(TreadmillData d) {
+    BleTrace.event(
+      'APP',
+      'treadmill_data_to_workout',
+      detail: 'state=$state elapsed=$elapsed data=$d',
+    );
     _onTreadmillHardwareStatusChanged(d);
     if (state != RunState.running) return;
 
@@ -1330,8 +1386,8 @@ class WorkoutController extends ChangeNotifier {
 
     // HS-950WP wysyła 0x04 również przy 0.0 km/h po zatrzymaniu; samo
     // hardwarePaused == false nie oznacza jeszcze pracy taśmy.
-    final treadmillIsRunning = (d.hardwarePaused == false &&
-            d.speedKmh == null) ||
+    final treadmillIsRunning =
+        (d.hardwarePaused == false && d.speedKmh == null) ||
         (d.speedKmh ?? 0) >= 0.8;
     if (state == RunState.paused &&
         pausedBySafetyKey &&
@@ -1369,6 +1425,11 @@ class WorkoutController extends ChangeNotifier {
   }
 
   void _pauseFromHardware({bool safety = false, double? reportedSpeedKmh}) {
+    BleTrace.marker(
+      safety ? 'safety_key_pause_detected' : 'hardware_pause_detected',
+      detail:
+          'state=$state reportedSpeedKmh=$reportedSpeedKmh elapsed=$elapsed',
+    );
     if (state != RunState.running) return;
     _waitingResumeRamp = false;
     _resumeWaitUntilMs = -1;
@@ -1389,6 +1450,11 @@ class WorkoutController extends ChangeNotifier {
   }
 
   void _resumeFromHardware(double? reportedSpeedKmh) {
+    BleTrace.marker(
+      'hardware_resume_detected',
+      detail:
+          'state=$state pausedBySafetyKey=$pausedBySafetyKey reportedSpeedKmh=$reportedSpeedKmh elapsed=$elapsed',
+    );
     if (state != RunState.paused || pausedBySafetyKey) return;
 
     pausedByDisconnect = false;
@@ -1440,6 +1506,7 @@ class WorkoutController extends ChangeNotifier {
         return;
       }
       if (_pendingGap > 0) _creditGap(_pendingGap.clamp(0, 3600).toDouble());
+      BleTrace.marker('disconnect_pause_detected', detail: 'elapsed=$elapsed');
       _pauseClock();
       state = RunState.paused;
       _stopProgressTimer();
@@ -1955,6 +2022,11 @@ class WorkoutController extends ChangeNotifier {
   }
 
   Future<void> setSpeed(double kmh, {bool fromAutoCtrl = false}) async {
+    BleTrace.marker(
+      'workout_set_speed_requested',
+      detail:
+          'kmh=$kmh fromAutoCtrl=$fromAutoCtrl state=$state targetBefore=$targetSpeed elapsed=$elapsed',
+    );
     if (state == RunState.idle) return;
     final t = dev.treadmill;
     final (minS, maxS) = _speedBounds(t);
@@ -1999,6 +2071,11 @@ class WorkoutController extends ChangeNotifier {
       setSpeed(targetSpeed + dir * settings.speedStep);
 
   Future<void> setIncline(double pct, {bool fromAutoCtrl = false}) async {
+    BleTrace.marker(
+      'workout_set_incline_requested',
+      detail:
+          'pct=$pct fromAutoCtrl=$fromAutoCtrl state=$state targetBefore=$targetIncline elapsed=$elapsed',
+    );
     if (state == RunState.idle) return;
     final t = dev.treadmill;
     if (settings.manualInclineEnabled || t == null || !t.supportsIncline) {
@@ -2035,6 +2112,10 @@ class WorkoutController extends ChangeNotifier {
   }
 
   Future<bool> pauseFromApp() async {
+    BleTrace.marker(
+      'workout_pause_requested',
+      detail: 'state=$state elapsed=$elapsed',
+    );
     if (state != RunState.running || _appActionInFlight) return false;
     final t = dev.treadmill;
     if (t == null) return false;
@@ -2072,6 +2153,11 @@ class WorkoutController extends ChangeNotifier {
   }
 
   Future<bool> resumeFromApp() async {
+    BleTrace.marker(
+      'workout_resume_requested',
+      detail:
+          'state=$state pausedBySafetyKey=$pausedBySafetyKey pausedByDisconnect=$pausedByDisconnect elapsed=$elapsed',
+    );
     if (state != RunState.paused || _appActionInFlight || pausedBySafetyKey) {
       return false;
     }
@@ -2164,6 +2250,10 @@ class WorkoutController extends ChangeNotifier {
   void _clearAutosave() => prefs.remove(_kActiveWorkout);
 
   WorkoutSession? finish() {
+    BleTrace.marker(
+      'workout_finish_requested',
+      detail: 'state=$state elapsed=$elapsed minimized=$workoutMinimized',
+    );
     if (state == RunState.idle) return null;
     final finishedWhileMinimized = workoutMinimized;
     _runSeq++;
@@ -2226,7 +2316,17 @@ class WorkoutController extends ChangeNotifier {
 
     if (t != null) {
       unawaited(t.stopFromApp());
+      BleTrace.event(
+        'APP',
+        'workout_finish_stop_retry_scheduled',
+        detail: 'delayMs=650',
+      );
       _stopRetryTimer = Timer(const Duration(milliseconds: 650), () {
+        BleTrace.event(
+          'APP',
+          'workout_finish_stop_retry_fired',
+          detail: 'state=$state speed=${dev.last.speedKmh}',
+        );
         if (!_disposed &&
             state == RunState.idle &&
             dev.treadmill == t &&
