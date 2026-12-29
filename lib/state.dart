@@ -818,28 +818,31 @@ class WorkoutController extends ChangeNotifier {
 
   final LiveRaceEngine race = LiveRaceEngine();
 
+  bool _screenVisible = true;
+
+  void _onLifecycleShown() {
+    if (_screenVisible) return;
+    _screenVisible = true;
+    if (active) WakelockPlus.enable().catchError((_) {});
+    _publishNotification(force: true);
+  }
+
+  void _onLifecycleHidden() {
+    if (!_screenVisible) return;
+    _screenVisible = false;
+    // Ekran nie musi świecić, gdy aplikacja jest w tle; foreground
+    // service nadal trzyma proces/BLE, a powiadomienie pokazuje stan.
+    WakelockPlus.disable().catchError((_) {});
+    _autosave();
+    _publishNotification(force: true);
+  }
+
   WorkoutController(this.dev, this.settings, this.history, {this.programs}) {
     _lifecycle = AppLifecycleListener(
-      onShow: () {
-        if (active) WakelockPlus.enable().catchError((_) {});
-        _publishNotification(force: true);
-      },
-      onResume: () {
-        if (active) WakelockPlus.enable().catchError((_) {});
-        _publishNotification(force: true);
-      },
-      onHide: () {
-        // Ekran nie musi świecić, gdy aplikacja jest w tle; foreground
-        // service nadal trzyma proces/BLE, a powiadomienie pokazuje stan.
-        WakelockPlus.disable().catchError((_) {});
-        _autosave();
-        _publishNotification(force: true);
-      },
-      onPause: () {
-        WakelockPlus.disable().catchError((_) {});
-        _autosave();
-        _publishNotification(force: true);
-      },
+      onShow: _onLifecycleShown,
+      onResume: _onLifecycleShown,
+      onHide: _onLifecycleHidden,
+      onPause: _onLifecycleHidden,
       onDetach: _autosave,
     );
   }
@@ -1077,7 +1080,8 @@ class WorkoutController extends ChangeNotifier {
         (pausedBySafetyKey ? WorkoutNotificationFlags.safetyStop : 0) |
         (pausedByDisconnect ? WorkoutNotificationFlags.disconnected : 0) |
         (pausedByHardware ? WorkoutNotificationFlags.hardwarePaused : 0);
-    final key = ((elapsed ~/ 5) << 8) | flags;
+    final isDemo = dev.treadmill?.isDemo ?? false;
+    final key = ((elapsed ~/ 5) << 10) | flags | (isDemo ? 1 << 9 : 0);
     if (!force && key == _lastNotificationKey) return;
     _lastNotificationKey = key;
     WorkoutBackground.publish(
@@ -1089,7 +1093,7 @@ class WorkoutController extends ChangeNotifier {
         hr: hr ?? 0,
         kcal: kcal.round(),
         flags: flags,
-        isDemo: dev.treadmill?.isDemo ?? false,
+        isDemo: isDemo,
       ),
       force: force,
     );

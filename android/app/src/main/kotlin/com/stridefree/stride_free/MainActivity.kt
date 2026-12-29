@@ -12,12 +12,16 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
+    private var notificationChannel: MethodChannel? = null
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        MethodChannel(
+        val channel = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             "stridefree/workout_notification",
-        ).setMethodCallHandler { call, result ->
+        )
+        notificationChannel = channel
+        channel.setMethodCallHandler { call, result ->
             when (call.method) {
                 "show" -> {
                     try {
@@ -29,6 +33,7 @@ class MainActivity : FlutterActivity() {
                                 ?: "Active workout",
                             channelDescription =
                                 call.argument<String>("channelDescription") ?: "",
+                            ongoing = call.argument<Boolean>("ongoing") ?: true,
                         )
                         result.success(true)
                     } catch (e: Exception) {
@@ -44,6 +49,26 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        consumeOpenWorkoutIntent(intent)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        consumeOpenWorkoutIntent(intent)
+    }
+
+    private fun consumeOpenWorkoutIntent(intent: Intent?) {
+        val current = intent ?: return
+        if (current.getBooleanExtra(EXTRA_OPEN_WORKOUT, false) != true) return
+        current.removeExtra(EXTRA_OPEN_WORKOUT)
+        // Zimny start nie ma aktywnej sesji, więc brak handlera po stronie
+        // Dart jest nieszkodliwy; w działającej aplikacji otwiera ekran treningu.
+        notificationChannel?.invokeMethod<Boolean>("openWorkout", null) { }
+    }
+
     private fun notificationManager(): NotificationManager =
         getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
@@ -53,6 +78,7 @@ class MainActivity : FlutterActivity() {
         openLabel: String,
         channelName: String,
         channelDescription: String,
+        ongoing: Boolean,
     ) {
         val manager = notificationManager()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -99,7 +125,7 @@ class MainActivity : FlutterActivity() {
                     pendingIntent,
                 ).build(),
             )
-            .setOngoing(true)
+            .setOngoing(ongoing)
             .setOnlyAlertOnce(true)
             .setShowWhen(false)
             .setCategory(Notification.CATEGORY_WORKOUT)

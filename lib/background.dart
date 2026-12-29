@@ -258,7 +258,9 @@ class WorkoutNotificationQueue {
 class WorkoutBackground {
   static bool _initialized = false;
   static bool _running = false;
+  static bool _foregroundPossiblyRunning = false;
   static bool _portReady = false;
+  static bool _actionChannelReady = false;
   static WorkoutNotificationActionHandler? _actionHandler;
   static final WorkoutNotificationQueue _queue = WorkoutNotificationQueue(
     _publishNow,
@@ -278,10 +280,23 @@ class WorkoutBackground {
 
   static void bindActions(WorkoutNotificationActionHandler handler) {
     _actionHandler = handler;
-    if (!_isAndroid || _portReady) return;
-    FlutterForegroundTask.initCommunicationPort();
-    FlutterForegroundTask.addTaskDataCallback(_onTaskData);
-    _portReady = true;
+    if (!_isAndroid) return;
+    if (!_portReady) {
+      FlutterForegroundTask.initCommunicationPort();
+      FlutterForegroundTask.addTaskDataCallback(_onTaskData);
+      _portReady = true;
+    }
+    if (!_actionChannelReady) {
+      _actionChannelReady = true;
+      _plainChannel.setMethodCallHandler((call) async {
+        // Kliknięcie zwykłego powiadomienia (demo / fallback FGS) wraca przez
+        // MainActivity.onNewIntent jako wywołanie natywne na tym kanale.
+        if (call.method == 'openWorkout') {
+          _actionHandler?.call(WorkoutNotificationAction.open);
+        }
+        return null;
+      });
+    }
   }
 
   static void _onTaskData(Object data) {
@@ -318,6 +333,7 @@ class WorkoutBackground {
       ),
     );
     _initialized = true;
+    _foregroundPossiblyRunning = true;
   }
 
   static Future<void> publish(
@@ -330,6 +346,7 @@ class WorkoutBackground {
 
   static Future<bool> _publishNow(WorkoutNotificationSnapshot snapshot) async {
     try {
+      // Zgoda jest sprawdzana raz na sesję: co 5 s nie potrzeba IPC do systemu.
       await _ensureNotificationPermission();
       final mode = snapshot.isDemo ? 'demo' : 'real';
 
@@ -411,6 +428,8 @@ class WorkoutBackground {
         'NOTIF',
         'mode=$mode route=foreground ${alreadyRunning ? 'update' : 'start'} failed: $result; trying plain fallback',
       );
+      // Awaria może oznaczać cofnięcie POST_NOTIFICATIONS w trakcie treningu.
+      await _ensureNotificationPermission(force: true);
       final fallbackOk = await _showPlainNotification(snapshot);
       _logRoute(
         'mode=$mode route=plain-fallback ok=$fallbackOk permission=$notificationPermissionGranted',
@@ -453,6 +472,9 @@ class WorkoutBackground {
         'Wyświetlane podczas treningu.',
         'Shown during a workout.',
       ),
+      // Demo nie trzyma procesu przy życiu przez FGS, więc jego powiadomienie
+      // musi dać się zamknąć; fallback dla prawdziwej bieżni pozostaje ongoing.
+      'ongoing': !snapshot.isDemo,
     });
     _plainActive = result ?? false;
     return _plainActive;
@@ -470,18 +492,23 @@ class WorkoutBackground {
   }
 
   static Future<void> _stopForegroundServiceIfRunning() async {
-    if (!_initialized) {
+    // Demo nigdy nie uruchamia FGS; bez tego flagu co 5 s byłoby dodatkowe
+    // zapytanie isRunningService przez MethodChannel.
+    if (!_foregroundPossiblyRunning) {
       _running = false;
       return;
     }
     final running = _running || await FlutterForegroundTask.isRunningService;
     if (!running) {
       _running = false;
+      _foregroundPossiblyRunning = false;
       return;
     }
     final result = await FlutterForegroundTask.stopService();
     _running = false;
-    if (result is ServiceRequestFailure) {
+    if (result is ServiceRequestSuccess) {
+      _foregroundPossiblyRunning = false;
+    } else if (result is ServiceRequestFailure) {
       AppLogger.log(
         'NOTIF',
         'foreground service stop before demo failed: $result',
@@ -489,7 +516,8 @@ class WorkoutBackground {
     }
   }
 
-  static Future<void> _ensureNotificationPermission() async {
+  static Future<void> _ensureNotificationPermission({bool force = false}) async {
+    if (!force && notificationPermissionGranted) return;
     var permission = await FlutterForegroundTask.checkNotificationPermission();
     if (permission != NotificationPermission.granted && !_permissionRequested) {
       _permissionRequested = true;
@@ -525,6 +553,7 @@ class WorkoutBackground {
       if (result is ServiceRequestFailure) {
         AppLogger.log('NOTIF', 'foreground service stop failed: $result');
       } else {
+        _foregroundPossiblyRunning = false;
         AppLogger.log('NOTIF', 'foreground service stopped');
       }
     } catch (e) {

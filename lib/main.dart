@@ -219,8 +219,9 @@ class _RootNavState extends State<RootNav> {
   Widget build(BuildContext context) => ValueListenableBuilder<int>(
     valueListenable: index,
     builder: (context, selected, _) {
-      final workoutMinimized = context.select<WorkoutController, bool>(
-        (w) => w.workoutMinimized,
+      final (workoutMinimized, workoutScreenVisible) =
+          context.select<WorkoutController, (bool, bool)>(
+        (w) => (w.workoutMinimized, w.workoutScreenVisible),
       );
       return Scaffold(
         body: Center(
@@ -231,7 +232,7 @@ class _RootNavState extends State<RootNav> {
               children: [
                 for (var i = 0; i < pages.length; i++)
                   TickerMode(
-                    enabled: selected == i,
+                    enabled: selected == i && !workoutScreenVisible,
                     child: RepaintBoundary(child: pages[i]),
                   ),
               ],
