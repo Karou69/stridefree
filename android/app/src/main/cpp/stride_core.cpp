@@ -307,48 +307,28 @@ STRIDE_API float stride_core_hr_filter(void* p, int32_t bpm) {
   return out;
 }
 
-// 6->8->2 MLP inference in float32x4_t NEON registers.
+// 6->8->2 MLP inference. NEON accelerates each dot product while
+// preserving one independent accumulator per hidden neuron.
 STRIDE_API void stride_core_mlp(void* p, const float* in6, float* out2) {
-  alignas(16) float x[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+  if (p == nullptr || out2 == nullptr) return;
+
+  // Pad the six inputs to eight so dot4_aligned can process two full NEON
+  // vectors without reading past the input buffer.
+  alignas(16) float x[8] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
   if (in6 != nullptr) {
     for (int k = 0; k < kMlpIn; ++k) x[k] = in6[k];
   }
-#if defined(STRIDE_NEON)
-  const float32x4_t x0 = vld1q_f32(x);
-  const float32x4_t x1 = vld1q_f32(x + 4);
-  float32x4_t h0 = vld1q_f32(kB1);
-  float32x4_t h1 = vld1q_f32(kB1 + 4);
+
+  alignas(16) float h[kMlpHidden];
   for (int j = 0; j < kMlpHidden; ++j) {
-    const float32x4_t w0 = vld1q_f32(kW1[j]);
-    const float32x4_t w1 = vld1q_f32(kW1[j] + 4);
-    float32x4_t acc = vaddq_f32(vmulq_f32(x0, w0), vmulq_f32(x1, w1));
-    acc = vaddq_f32(acc, (j < 4) ? h0 : h1);
-    if (j < 4) h0 = vmaxq_f32(acc, vdupq_n_f32(0.0f));
-    else h1 = vmaxq_f32(acc, vdupq_n_f32(0.0f));
+    const float value = dot4_aligned(x, kW1[j], 8) + kB1[j];
+    h[j] = value > 0.0f ? value : 0.0f;
   }
-  const float32x4_t o0 = vaddq_f32(
-      vaddq_f32(vmulq_f32(vld1q_f32(kW2[0]), h0),
-                vmulq_f32(vld1q_f32(kW2[0] + 4), h1)),
-      vdupq_n_f32(kB2[0]));
-  const float32x4_t o1 = vaddq_f32(
-      vaddq_f32(vmulq_f32(vld1q_f32(kW2[1]), h0),
-                vmulq_f32(vld1q_f32(kW2[1] + 4), h1)),
-      vdupq_n_f32(kB2[1]));
-  out2[0] = vaddvq_f32(o0);
-  out2[1] = vaddvq_f32(o1);
-#else
-  float h[kMlpHidden];
-  for (int j = 0; j < kMlpHidden; ++j) {
-    float acc = kB1[j];
-    for (int k = 0; k < kMlpIn; ++k) acc += x[k] * kW1[j][k];
-    h[j] = acc > 0.0f ? acc : 0.0f;
-  }
+
   for (int o = 0; o < kMlpOut; ++o) {
-    float acc = kB2[o];
-    for (int j = 0; j < kMlpHidden; ++j) acc += h[j] * kW2[o][j];
-    out2[o] = acc;
+    out2[o] = dot4_aligned(h, kW2[o], kMlpHidden) + kB2[o];
   }
-#endif
+
   auto* b = block(p);
   b->f[F_MLP_HR_PRED] = out2[0];
   b->f[F_MLP_COACH_SPEED] = out2[1];
